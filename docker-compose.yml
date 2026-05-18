@@ -1,0 +1,124 @@
+version: "3.9"
+
+services:
+  mongodb:
+    image: mongo:7.0
+    container_name: cyber_mongodb
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_DATABASE: cyberdefense
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet mongodb://localhost:27017/cyberdefense --eval \"quit(db.adminCommand({ ping: 1 }).ok ? 0 : 1)\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks:
+      cyberdefense_net:
+        aliases:
+          - mongodb
+
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    container_name: cyber_ai_service
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      MONGO_URI: mongodb://mongodb:27017/cyberdefense
+      ENABLE_PACKET_SNIFFER: "0"
+      MONITOR_INTERFACE: eth0
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      cyberdefense_net:
+        aliases:
+          - ai-service
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: cyber_redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    networks:
+      cyberdefense_net:
+        aliases:
+          - redis
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cyber_backend
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    environment:
+      PORT: "4000"
+      NODE_ENV: production
+      MONGO_URI: mongodb://mongodb:27017/cyberdefense
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      ai-service:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    networks:
+      cyberdefense_net:
+        aliases:
+          - backend
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        REACT_APP_BACKEND_URL: http://localhost:4000
+        REACT_APP_AI_URL: http://localhost:8000
+    container_name: cyber_frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      ai-service:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    networks:
+      cyberdefense_net:
+        aliases:
+          - frontend
+
+volumes:
+  mongo_data:
+  redis_data:
+
+networks:
+  cyberdefense_net:
+    name: cyberdefense_net
+    driver: bridge

@@ -11,7 +11,7 @@ export default function Sidebar({ activeView, onNavigate, views, alerts }) {
   const highCount = alerts.filter(a => a.severity === 'high').length;
 
   return (
-    <aside style={{
+    <aside className="app-sidebar" style={{
       width: 200, minHeight: '100%',
       background: 'rgba(0,14,26,0.95)',
       borderRight: '1px solid var(--border-color)',
@@ -19,7 +19,7 @@ export default function Sidebar({ activeView, onNavigate, views, alerts }) {
       padding: '8px 0',
       backdropFilter: 'blur(10px)',
     }}>
-      <div style={{ padding: '8px 16px 12px', borderBottom: '1px solid rgba(14,77,107,0.4)' }}>
+      <div className="sidebar-status" style={{ padding: '8px 16px 12px', borderBottom: '1px solid rgba(14,77,107,0.4)' }}>
         <div style={{ fontFamily: "'Share Tech Mono'", fontSize: 9, color: '#38bdf8', letterSpacing: '0.15em', marginBottom: 6 }}>SYSTEM STATUS</div>
         {[
           { label: 'AI Engine', ok: true },
@@ -44,7 +44,7 @@ export default function Sidebar({ activeView, onNavigate, views, alerts }) {
       </div>
 
       {(criticalCount > 0 || highCount > 0) && (
-        <div style={{ padding: '8px 16px', borderBottom: '1px solid rgba(14,77,107,0.4)', display: 'flex', gap: 8 }}>
+        <div className="sidebar-alerts" style={{ padding: '8px 16px', borderBottom: '1px solid rgba(14,77,107,0.4)', display: 'flex', gap: 8 }}>
           {criticalCount > 0 && (
             <div style={{ flex: 1, background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: 2, padding: '3px 6px', textAlign: 'center' }}>
               <div style={{ fontFamily: 'Orbitron', fontSize: 14, color: '#ef4444' }}>{criticalCount}</div>
@@ -60,13 +60,15 @@ export default function Sidebar({ activeView, onNavigate, views, alerts }) {
         </div>
       )}
 
-      <nav style={{ flex: 1, padding: '8px 0', overflowY: 'auto' }}>
+      <nav className="sidebar-nav" style={{ flex: 1, padding: '8px 0', overflowY: 'auto' }}>
         {Object.entries(views).map(([key, label]) => {
           const isActive = activeView === key;
           const isAlerts = key === 'alerts';
           return (
             <button
               key={key}
+              className={`sidebar-nav-item${isActive ? ' active' : ''}`}
+              aria-current={isActive ? 'page' : undefined}
               onClick={() => onNavigate(key)}
               style={{
                 width: '100%', textAlign: 'left',
@@ -99,7 +101,7 @@ export default function Sidebar({ activeView, onNavigate, views, alerts }) {
         })}
       </nav>
 
-      <div style={{ padding: '8px 16px', borderTop: '1px solid rgba(14,77,107,0.4)' }}>
+      <div className="sidebar-footer" style={{ padding: '8px 16px', borderTop: '1px solid rgba(14,77,107,0.4)' }}>
         <div style={{ fontFamily: "'Share Tech Mono'", fontSize: 9, color: '#1e4d6b', textAlign: 'center', letterSpacing: '0.1em' }}>
           AXIOM DEFENSE v1.0.0
         </div>

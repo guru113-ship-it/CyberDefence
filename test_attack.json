@@ -1,0 +1,14 @@
+{
+  "src_ip": "192.168.1.5",
+  "dst_ip": "192.168.1.10",
+  "src_port": 54321,
+  "dst_port": 80,
+  "protocol": "TCP",
+  "packet_size": 542,
+  "duration": 1.23,
+  "payload_entropy": 0.32,
+  "connection_count": 3,
+  "attack_type": "brute_force",
+  "severity": "high",
+  "observed_at": "2024-01-15T08:12:33Z"
+}

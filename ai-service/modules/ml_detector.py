@@ -15,7 +15,7 @@ from sklearn.svm import SVC
 from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import classification_report, accuracy_score
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional, Tuple
 import logging
 
 logger = logging.getLogger(__name__)
@@ -42,6 +42,28 @@ FEATURE_NAMES = [
     "ssh_lateral_score", "wmi_lateral_score",
     "credential_access_score", "remote_admin_burst",
 ]
+
+BENIGN_ATTACK_TYPES = {
+    "normal",
+    "benign",
+    "benign_traffic",
+    "monitoring",
+    "health_check",
+    "admin_ssh",
+    "scheduled_backup",
+    "db_backup",
+    "patching",
+}
+
+ACTIVE_SCAN_ATTACK_TYPES = {
+    "port_scan",
+    "nmap_scan",
+    "nmap",
+    "recon",
+    "reconnaissance",
+    "service_scan",
+    "syn_scan",
+}
 
 
 class MLDetector:
@@ -75,6 +97,137 @@ class MLDetector:
 
         self.model_path = "/tmp/cyber_ml_models.pkl"
 
+    @staticmethod
+    def _safe_float(value: Any, default: float = 0.0) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return float(default)
+
+    @staticmethod
+    def _safe_int(value: Any, default: int = 0) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return int(default)
+
+    @staticmethod
+    def _protocol_flags(protocol: Any) -> Tuple[int, int, int]:
+        normalized = str(protocol or "TCP").upper()
+        return int(normalized == "TCP"), int(normalized == "UDP"), int(normalized == "ICMP")
+
+    def build_feature_payload(self, event: Dict[str, Any]) -> Dict[str, float]:
+        dst_port = self._safe_int(event.get("dst_port"), 0)
+        src_port = self._safe_int(event.get("src_port"), 0)
+        packet_size = self._safe_int(event.get("packet_size"), 0)
+        duration = max(0.01, self._safe_float(event.get("duration"), 0.1))
+        payload_entropy = max(0.0, self._safe_float(event.get("payload_entropy"), 0.0))
+        connection_count = max(1, self._safe_int(event.get("connection_count"), 1))
+        protocol_tcp, protocol_udp, protocol_icmp = self._protocol_flags(event.get("protocol"))
+        src_ip = str(event.get("src_ip") or event.get("source_ip") or "")
+        dst_ip = str(event.get("dst_ip") or event.get("target_ip") or "")
+
+        burst_ratio = connection_count / max(duration, 0.1)
+        internal_src = src_ip.startswith(("10.", "172.", "192.168."))
+        internal_dst = dst_ip.startswith(("10.", "172.", "192.168."))
+
+        ssh_lateral_score = self._safe_float(
+            event.get("ssh_lateral_score"),
+            0.0,
+        )
+        if ssh_lateral_score == 0.0 and dst_port == 22:
+            ssh_lateral_score = min(1.0, (connection_count / 80.0) + (burst_ratio / 250.0))
+
+        wmi_lateral_score = self._safe_float(
+            event.get("wmi_lateral_score"),
+            0.0,
+        )
+        if wmi_lateral_score == 0.0 and dst_port in {135, 445, 5985}:
+            wmi_lateral_score = min(1.0, (0.35 if internal_src and internal_dst else 0.15) + (burst_ratio / 320.0))
+
+        credential_access_score = self._safe_float(
+            event.get("credential_access_score"),
+            0.0,
+        )
+        if credential_access_score == 0.0 and dst_port in {21, 22, 23, 3389}:
+            credential_access_score = min(1.0, (connection_count / 70.0) + (payload_entropy / 2.0))
+
+        remote_admin_burst = self._safe_float(
+            event.get("remote_admin_burst"),
+            0.0,
+        )
+        if remote_admin_burst == 0.0 and dst_port in {22, 135, 445, 3389, 5985}:
+            remote_admin_burst = min(1.0, burst_ratio / 260.0)
+
+        return {
+            "src_port": src_port,
+            "dst_port": dst_port,
+            "packet_size": packet_size,
+            "duration": duration,
+            "payload_entropy": payload_entropy,
+            "connection_count": connection_count,
+            "protocol_tcp": protocol_tcp,
+            "protocol_udp": protocol_udp,
+            "protocol_icmp": protocol_icmp,
+            "ssh_lateral_score": round(ssh_lateral_score, 4),
+            "wmi_lateral_score": round(wmi_lateral_score, 4),
+            "credential_access_score": round(credential_access_score, 4),
+            "remote_admin_burst": round(remote_admin_burst, 4),
+        }
+
+    def _vector_from_feature_payload(self, features: Dict[str, Any]) -> List[float]:
+        feature_payload = self.build_feature_payload(features)
+        return [self._safe_float(feature_payload.get(name), 0.0) for name in FEATURE_NAMES]
+
+    def _runtime_label(self, event: Dict[str, Any]) -> int:
+        explicit_attack = event.get("is_attack")
+        explicit_threat = event.get("is_threat")
+        if explicit_attack is not None:
+            return int(bool(explicit_attack))
+        if explicit_threat is not None:
+            return int(bool(explicit_threat))
+        attack_type = str(event.get("attack_type") or "").strip().lower()
+        stage = str(event.get("stage") or event.get("stage_name") or "").strip().lower()
+        severity = str(event.get("severity") or "low").strip().lower()
+        if attack_type in ACTIVE_SCAN_ATTACK_TYPES or stage in ACTIVE_SCAN_ATTACK_TYPES:
+            return 1
+        return int(bool(attack_type) and attack_type not in BENIGN_ATTACK_TYPES and severity in {"medium", "high", "critical"})
+
+    def _active_scan_signal(self, features: Dict[str, Any], feature_payload: Dict[str, float]) -> bool:
+        attack_type = str(features.get("attack_type") or "").strip().lower()
+        stage = str(features.get("stage") or features.get("stage_name") or "").strip().lower()
+        if attack_type in ACTIVE_SCAN_ATTACK_TYPES or stage in ACTIVE_SCAN_ATTACK_TYPES:
+            return True
+
+        dst_port = self._safe_int(feature_payload.get("dst_port"), 0)
+        packet_size = self._safe_int(feature_payload.get("packet_size"), 0)
+        duration = max(0.01, self._safe_float(feature_payload.get("duration"), 0.1))
+        connection_count = max(1, self._safe_int(feature_payload.get("connection_count"), 1))
+        burst_ratio = connection_count / max(duration, 0.1)
+        return (
+            connection_count >= 30
+            and packet_size <= 128
+            and dst_port > 0
+            and (dst_port < 1024 or burst_ratio >= 20)
+        )
+
+    def _prepare_runtime_training_data(self, runtime_events: Optional[List[Dict[str, Any]]]) -> Tuple[np.ndarray, np.ndarray]:
+        if not runtime_events:
+            return np.empty((0, len(FEATURE_NAMES)), dtype=np.float32), np.empty((0,), dtype=np.int64)
+
+        rows: List[List[float]] = []
+        labels: List[int] = []
+        for event in runtime_events:
+            if not isinstance(event, dict):
+                continue
+            rows.append(self._vector_from_feature_payload(event))
+            labels.append(self._runtime_label(event))
+
+        if not rows:
+            return np.empty((0, len(FEATURE_NAMES)), dtype=np.float32), np.empty((0,), dtype=np.int64)
+
+        return np.array(rows, dtype=np.float32), np.array(labels, dtype=np.int64)
+
     def _generate_training_data(self, n_samples: int = 5000):
         """
         Generate synthetic labeled network traffic data.
@@ -89,8 +242,8 @@ class MLDetector:
         # ── Normal traffic ───────────────────────────────────
         for _ in range(n_normal):
             X.append([
-                np.random.choice([80, 443, 8080, 22, 53, 3306]),  # dst_port
                 np.random.randint(1024, 65535),                     # src_port
+                np.random.choice([80, 443, 8080, 22, 53, 3306]),    # dst_port
                 np.random.randint(64, 1500),                        # packet_size
                 np.random.uniform(0.01, 30.0),                      # duration
                 np.random.uniform(0.1, 0.6),                        # entropy (low = normal)
@@ -226,10 +379,15 @@ class MLDetector:
             np.array(y_multi)
         )
 
-    def train(self) -> Dict[str, Any]:
+    def train(self, runtime_events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         """Train all ML models on synthetic data."""
         logger.info("Training ML detection models...")
         X, y_binary, y_multi = self._generate_training_data(6000)
+        runtime_X, runtime_y = self._prepare_runtime_training_data(runtime_events)
+        runtime_samples = int(len(runtime_y))
+        if runtime_samples:
+            X = np.vstack([X, runtime_X])
+            y_binary = np.concatenate([y_binary, runtime_y])
 
         # Scale features
         X_scaled = self.scaler.fit_transform(X)
@@ -246,7 +404,7 @@ class MLDetector:
 
         # Individual model metrics
         individual_metrics = {}
-        for name, clf in [("lr", self.lr), ("dt", self.dt), ("rf", self.rf)]:
+        for name, clf in [("lr", self.lr), ("dt", self.dt), ("rf", self.rf), ("svm", self.svm)]:
             clf.fit(X_train, y_train)
             individual_metrics[name] = round(accuracy_score(y_test, clf.predict(X_test)), 4)
 
@@ -256,8 +414,10 @@ class MLDetector:
             "recall": round(report["1"]["recall"], 4),
             "f1_score": round(report["1"]["f1-score"], 4),
             "individual_models": individual_metrics,
-            "training_samples": 6000,
-            "test_samples": len(X_test)
+            "training_samples": int(len(X_train)),
+            "test_samples": len(X_test),
+            "runtime_samples": runtime_samples,
+            "synthetic_samples": int(len(X) - runtime_samples),
         }
 
         self.is_trained = True
@@ -281,21 +441,8 @@ class MLDetector:
             self.train()
 
         # Build feature vector in correct order
-        X = np.array([[
-            features.get("src_port", 0),
-            features.get("dst_port", 80),
-            features.get("packet_size", 500),
-            features.get("duration", 1.0),
-            features.get("payload_entropy", 0.3),
-            features.get("connection_count", 1),
-            features.get("protocol_tcp", 1),
-            features.get("protocol_udp", 0),
-            features.get("protocol_icmp", 0),
-            features.get("ssh_lateral_score", 0.0),
-            features.get("wmi_lateral_score", 0.0),
-            features.get("credential_access_score", 0.0),
-            features.get("remote_admin_burst", 0.0),
-        ]], dtype=np.float32)
+        feature_payload = self.build_feature_payload(features)
+        X = np.array([self._vector_from_feature_payload(feature_payload)], dtype=np.float32)
 
         feature_vector = X.tolist()[0]
         print(f"[DEBUG - ML] Features passed to model: {feature_vector}")
@@ -303,9 +450,18 @@ class MLDetector:
         prediction = self.ensemble.predict(X_scaled)[0]
         probabilities = self.ensemble.predict_proba(X_scaled)[0]
         confidence = float(max(probabilities))
+        attack_class_index = list(self.ensemble.classes_).index(1) if 1 in set(self.ensemble.classes_) else -1
+        attack_probability = float(probabilities[attack_class_index]) if attack_class_index >= 0 else float(prediction)
+        scan_signal = self._active_scan_signal(features, feature_payload)
 
         # Determine attack type based on features (heuristic)
-        attack_type = self._classify_attack_type(features) if prediction == 1 else "normal"
+        if scan_signal:
+            prediction = 1
+            attack_probability = max(attack_probability, 0.94)
+            confidence = max(confidence, attack_probability)
+            attack_type = "port_scan"
+        else:
+            attack_type = self._classify_attack_type(features) if prediction == 1 else "normal"
 
         # Simple feature importance (contribution analysis)
         importance = self._compute_feature_importance(features)
@@ -313,15 +469,16 @@ class MLDetector:
         return {
             "is_attack": bool(prediction),
             "confidence": round(confidence, 4),
+            "attack_probability": round(attack_probability, 4),
             "attack_type": attack_type,
             "severity": self._compute_severity(confidence, attack_type),
             "feature_importance": importance,
             "model": "ensemble_voting",
             "feature_telemetry": {
-                "ssh_lateral_score": round(float(features.get("ssh_lateral_score", 0.0)), 4),
-                "wmi_lateral_score": round(float(features.get("wmi_lateral_score", 0.0)), 4),
-                "credential_access_score": round(float(features.get("credential_access_score", 0.0)), 4),
-                "remote_admin_burst": round(float(features.get("remote_admin_burst", 0.0)), 4),
+                "ssh_lateral_score": round(float(feature_payload.get("ssh_lateral_score", 0.0)), 4),
+                "wmi_lateral_score": round(float(feature_payload.get("wmi_lateral_score", 0.0)), 4),
+                "credential_access_score": round(float(feature_payload.get("credential_access_score", 0.0)), 4),
+                "remote_admin_burst": round(float(feature_payload.get("remote_admin_burst", 0.0)), 4),
             },
         }
 
@@ -336,7 +493,14 @@ class MLDetector:
         wmi_lateral_score = features.get("wmi_lateral_score", 0.0)
         credential_access_score = features.get("credential_access_score", 0.0)
         remote_admin_burst = features.get("remote_admin_burst", 0.0)
+        explicit_attack_type = str(features.get("attack_type") or "").strip().lower()
+        explicit_stage = str(features.get("stage") or features.get("stage_name") or "").strip().lower()
+        burst_ratio = connection_count / max(float(duration or 0.1), 0.1)
 
+        if explicit_attack_type in ACTIVE_SCAN_ATTACK_TYPES or explicit_stage in ACTIVE_SCAN_ATTACK_TYPES:
+            return "port_scan"
+        if connection_count >= 30 and packet_size <= 128 and dst_port > 0 and (dst_port < 1024 or burst_ratio >= 20):
+            return "port_scan"
         if dst_port == 22 and credential_access_score > 0.7 and connection_count > 35:
             return "credential_theft"
         if dst_port == 135 and wmi_lateral_score > 0.65 and remote_admin_burst > 0.7:
@@ -363,7 +527,7 @@ class MLDetector:
     def _compute_severity(self, confidence: float, attack_type: str) -> str:
         """Map attack type + confidence to severity level."""
         HIGH_SEVERITY = ["ransomware", "data_exfiltration", "lateral_movement", "credential_theft", "lateral_move_WMI"]
-        MED_SEVERITY = ["brute_force", "ddos", "sql_injection"]
+        MED_SEVERITY = ["brute_force", "ddos", "sql_injection", "port_scan", "nmap_scan"]
 
         if attack_type in HIGH_SEVERITY or confidence > 0.9:
             return "critical"

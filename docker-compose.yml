@@ -81,6 +81,7 @@ services:
       NODE_ENV: production
       MONGO_URI: mongodb://mongodb:27017/cyberdefense
       REDIS_URL: redis://redis:6379/0
+      AI_SERVICE_URL: http://ai-service:8000
     depends_on:
       mongodb:
         condition: service_healthy

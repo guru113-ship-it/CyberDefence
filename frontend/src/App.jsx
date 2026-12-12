@@ -27,13 +27,13 @@ export default function App() {
   const socket = useSocket();
   const threatLevel = socket.dashStats?.threat_level || 'medium';
   return (
-    <div style={{ display:'flex', flexDirection:'column', minHeight:'100vh', background:'var(--bg-primary)' }}>
+    <div className="app-root" style={{ display:'flex', flexDirection:'column', minHeight:'100vh', background:'var(--bg-primary)' }}>
       <div className="scan-overlay hex-grid" style={{ position:'fixed', inset:0, pointerEvents:'none', zIndex:0 }} />
       <Header connected={socket.connected} threatLevel={threatLevel} stats={socket.dashStats} />
-      <div style={{ display:'flex', flex:1, overflow:'hidden', position:'relative', zIndex:1 }}>
+      <div className="app-shell" style={{ display:'flex', flex:1, overflow:'hidden', position:'relative', zIndex:1 }}>
         <Sidebar activeView={view} onNavigate={setView} views={VIEWS} alerts={socket.alerts} />
-        <main style={{ flex:1, overflow:'auto', padding:'12px 16px 16px 12px' }}>
-          {view === 'overview'  && <OverviewDash socket={socket} />}
+        <main className="app-main" style={{ flex:1, overflow:'auto', padding:'12px 16px 16px 12px' }}>
+          {view === 'overview'  && <OverviewDash socket={socket} onNavigate={setView} />}
           {view === 'ai'        && <AIDecisionPanel decisions={socket.rlDecisions} events={socket.networkEvents} />}
           {view === 'logs'      && <LogsPanel logs={socket.logs} />}
           {view === 'alerts'    && <AlertsPanel alerts={socket.alerts} />}

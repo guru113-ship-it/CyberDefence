@@ -15,7 +15,7 @@ export default function Header({ connected, threatLevel, stats }) {
   const fmt = (n) => n?.toLocaleString() ?? '—';
 
   return (
-    <header style={{
+    <header className="app-header" style={{
       background: 'rgba(0,14,26,0.98)',
       borderBottom: '1px solid var(--border-color)',
       padding: '0 20px',
@@ -25,7 +25,7 @@ export default function Header({ connected, threatLevel, stats }) {
       backdropFilter: 'blur(20px)',
       boxShadow: '0 2px 20px rgba(0,0,0,0.8), 0 1px 0 rgba(6,182,212,0.1)',
     }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+      <div className="header-brand" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
         <div style={{ position: 'relative', width: 32, height: 32 }}>
           <svg viewBox="0 0 32 32" fill="none" style={{ width: 32, height: 32 }}>
             <polygon points="16,2 30,10 30,22 16,30 2,22 2,10" fill="none" stroke="#06b6d4" strokeWidth="1.5"/>
@@ -39,7 +39,7 @@ export default function Header({ connected, threatLevel, stats }) {
         </div>
       </div>
 
-      <div style={{ display: 'flex', gap: 32 }}>
+      <div className="header-stats" style={{ display: 'flex', gap: 32 }}>
         {[
           { label: 'EVENTS TODAY', value: fmt(stats?.total_events), color: '#06b6d4' },
           { label: 'BLOCKED', value: fmt(stats?.attacks_blocked), color: '#ef4444' },
@@ -53,7 +53,7 @@ export default function Header({ connected, threatLevel, stats }) {
         ))}
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 20 }}>
+      <div className="header-right" style={{ display: 'flex', alignItems: 'center', gap: 20 }}>
         <div style={{
           padding: '4px 14px', border: `1px solid ${threat.color}`,
           background: `rgba(${threat.color.slice(1).match(/../g).map(x=>parseInt(x,16)).join(',')},0.1)`,
@@ -64,7 +64,7 @@ export default function Header({ connected, threatLevel, stats }) {
           <div style={{ fontFamily: 'Orbitron', fontSize: 14, fontWeight: 900, color: threat.color, lineHeight: 1.2 }}>{threat.label}</div>
         </div>
 
-        <div style={{ fontFamily: "'Share Tech Mono'", fontSize: 13, color: '#38bdf8', textAlign: 'right' }}>
+        <div className="header-clock" style={{ fontFamily: "'Share Tech Mono'", fontSize: 13, color: '#38bdf8', textAlign: 'right' }}>
           <div style={{ fontSize: 18, color: '#06b6d4', lineHeight: 1 }}>{time.toLocaleTimeString('en-US', { hour12: false })}</div>
           <div style={{ fontSize: 10, marginTop: 1 }}>{time.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }).toUpperCase()} UTC</div>
         </div>

@@ -6,6 +6,8 @@ const AI      = axios.create({ baseURL: process.env.REACT_APP_AI_URL      || 'ht
 export const fetchDashboardStats   = ()      => BACKEND.get('/api/dashboard/stats').then(r => r.data);
 export const fetchDashboardTimeline= ()      => BACKEND.get('/api/dashboard/timeline').then(r => r.data);
 export const fetchGeoAttacks       = ()      => BACKEND.get('/api/dashboard/geo-attacks').then(r => r.data);
+export const fetchOverviewSummary  = (range = '24h') =>
+  BACKEND.get('/api/overview/summary', { params: { range }, timeout: 10000 }).then(r => r.data);
 
 export const fetchLogs  = (limit = 100) => BACKEND.get(`/api/logs?limit=${limit}`).then(r => r.data);
 export const clearLogs  = ()            => BACKEND.delete('/api/logs').then(r => r.data);

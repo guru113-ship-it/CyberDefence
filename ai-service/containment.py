@@ -4,6 +4,7 @@ Containment orchestration and autonomous self-healing for ALMCE.
 
 from __future__ import annotations
 
+import json
 import logging
 import platform
 import subprocess
@@ -11,6 +12,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 
@@ -26,9 +28,11 @@ class ContainmentManager:
         self,
         cooldown_seconds: int = 30,
         heal_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        state_path: Optional[str] = None,
     ) -> None:
         self.cooldown_seconds = int(cooldown_seconds)
         self.heal_callback = heal_callback
+        self.state_path = Path(state_path) if state_path else Path(__file__).resolve().parent / "containment_state.json"
         self._lock = threading.RLock()
         self._running = False
         self._sessions: Dict[str, Dict[str, Any]] = {}
@@ -38,12 +42,16 @@ class ContainmentManager:
         with self._lock:
             if self._running:
                 return
+            self._load_state_locked()
             self._running = True
+            for session_key in list(self._sessions.keys()):
+                self._arm_timer_locked(session_key)
         logger.info("Recovery controller online")
 
     def stop(self) -> None:
         with self._lock:
             self._running = False
+            self._save_state_locked()
             timers = list(self._timers.values())
             self._timers.clear()
         for timer in timers:
@@ -98,6 +106,7 @@ class ContainmentManager:
                 existing_timer.cancel()
             self._sessions[session_key] = session
             self._arm_timer_locked(session_key)
+            self._save_state_locked()
 
         logger.info(
             "Containment action=%s source=%s target=%s applied=%s",
@@ -119,6 +128,8 @@ class ContainmentManager:
                     session["target_ip"] = target_ip or session["target_ip"]
                     self._arm_timer_locked(session_key)
                     touched.append(session_key)
+            if touched:
+                self._save_state_locked()
         if touched:
             logger.info(
                 "Cooldown reset for %s after %s activity. active_sessions=%s",
@@ -136,13 +147,20 @@ class ContainmentManager:
             return f"{action}:{source_ip}"
         return f"{action}:{target_ip}"
 
-    def _arm_timer_locked(self, session_key: str) -> None:
+    def _arm_timer_locked(self, session_key: str, delay_seconds: Optional[float] = None) -> None:
         timer = self._timers.pop(session_key, None)
         if timer:
             timer.cancel()
         if not self._running:
             return
-        timer = threading.Timer(self.cooldown_seconds, self._heal_if_quiet, args=(session_key,))
+        session = self._sessions.get(session_key)
+        if not session:
+            return
+        remaining = delay_seconds
+        if remaining is None:
+            silence = max(0.0, time.time() - float(session.get("last_malicious_seen", time.time())))
+            remaining = max(0.1, self.cooldown_seconds - silence)
+        timer = threading.Timer(max(0.1, float(remaining)), self._heal_if_quiet, args=(session_key,))
         timer.daemon = True
         self._timers[session_key] = timer
         timer.start()
@@ -174,6 +192,7 @@ class ContainmentManager:
             if timer:
                 timer.cancel()
             self._sessions.pop(session_key, None)
+            self._save_state_locked()
 
         if callback_payload:
             logger.info("Self-healing window satisfied. Recovery command executed")
@@ -253,3 +272,61 @@ class ContainmentManager:
         public_session = dict(session)
         public_session["seconds_until_heal"] = remaining
         return public_session
+
+    def _load_state_locked(self) -> None:
+        if not self.state_path.exists():
+            return
+        try:
+            payload = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.warning("Failed to load containment state file %s: %s", self.state_path, exc)
+            return
+
+        sessions = payload.get("sessions") if isinstance(payload, dict) else None
+        if not isinstance(sessions, list):
+            return
+
+        restored_sessions: Dict[str, Dict[str, Any]] = {}
+        now = time.time()
+        for session in sessions:
+            if not isinstance(session, dict):
+                continue
+            session_key = str(session.get("session_key") or "")
+            if not session_key:
+                continue
+            last_seen = float(session.get("last_malicious_seen", now))
+            elapsed = max(0.0, now - last_seen)
+            if elapsed >= self.cooldown_seconds:
+                last_seen = now - max(0.0, self.cooldown_seconds - 0.1)
+            restored_sessions[session_key] = {
+                **session,
+                "last_malicious_seen": last_seen,
+                "status": session.get("status") or "contained",
+            }
+
+        self._sessions = restored_sessions
+        logger.info("Restored %s containment sessions from %s", len(restored_sessions), self.state_path)
+
+    def _save_state_locked(self) -> None:
+        serializable_sessions = []
+        for session in self._sessions.values():
+            serializable_sessions.append(
+                {
+                    key: value
+                    for key, value in session.items()
+                    if key not in {"apply_result", "recovery_result"}
+                }
+            )
+
+        payload = {
+            "saved_at": utcnow_iso(),
+            "cooldown_seconds": self.cooldown_seconds,
+            "sessions": serializable_sessions,
+        }
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.state_path.with_suffix(".tmp")
+            tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            tmp_path.replace(self.state_path)
+        except Exception as exc:
+            logger.warning("Failed to persist containment state file %s: %s", self.state_path, exc)

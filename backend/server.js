@@ -20,12 +20,16 @@ const alertsRouter = require("./routes/alerts");
 const eventsRouter = require("./routes/events");
 const playbooksRouter = require("./routes/playbooks");
 const zeroTrustRouter = require("./routes/zerotrust");
+const overviewRouter = require("./routes/overview");
+
 const dashboardRouter = require("./routes/dashboard");
 const { recordAttack, getDashboardStats, getRecentAttacks } = require("./services/liveStore");
 
-const MONGO_URI = "mongodb://mongodb:27017/cyberdefense";
-const PORT = 4000;
+const MONGO_URI = process.env.MONGO_URI || "mongodb://mongodb:27017/cyberdefense";
+const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
+const PORT = Number(process.env.PORT || 4000);
 const RELAY_POLL_INTERVAL_MS = 1500;
+const MONGO_RETRY_INTERVAL_MS = 10000;
 
 const runtimeEventSchema = new mongoose.Schema({}, { strict: false, collection: "runtime_events" });
 const RuntimeEvent = mongoose.models.RuntimeEvent || mongoose.model("RuntimeEvent", runtimeEventSchema);
@@ -40,6 +44,18 @@ const io = new SocketIO(server, {
 
 let relayCursor = null;
 let relayTimer = null;
+let mongoRetryTimer = null;
+let relayMode = "initializing";
+let lastMongoError = null;
+
+mongoose.connection.on("connected", () => {
+  updateRelayMode("mongo-connected");
+});
+
+mongoose.connection.on("disconnected", () => {
+  updateRelayMode("stateless-relay", new Error("MongoDB disconnected"));
+  console.warn("⚠️ MongoDB disconnected. Backend remains online in Stateless Relay Mode.");
+});
 
 app.set("io", io);
 app.use(cors({ origin: "*" }));
@@ -81,18 +97,44 @@ function normalizeRuntimeEvent(doc) {
 }
 
 
-function broadcastStoredAlert(doc) {
-  const payload = normalizeRuntimeEvent(doc);
-  const { event, decision, alert, log } = recordAttack(payload);
+function updateRelayMode(mode, error = null) {
+  relayMode = mode;
+  lastMongoError = error
+    ? {
+        message: error.message || String(error),
+        timestamp: new Date().toISOString(),
+      }
+    : null;
+}
+
+
+function emitAttackLifecycle(payload, source = "live-ingest") {
+  const normalizedPayload = { ...payload, relay_source: source };
+  const { event, decision, alert, log } = recordAttack(normalizedPayload);
   const stats = getDashboardStats();
 
-  console.log("[DEBUG - BACKEND] Alert detected in DB, broadcasting to Frontend...");
+  console.log(`[DEBUG - BACKEND] ${source} alert broadcast to Frontend.`);
   io.emit("attack", { event, decision, alert, log, stats });
   io.emit("network_event", event);
   io.emit("rl_decision", decision);
   io.emit("attack_alert", alert);
   io.emit("log_entry", log);
   io.emit("dashboard_stats", stats);
+  return { event, decision, alert, log, stats };
+}
+
+
+function broadcastStoredAlert(doc) {
+  const payload = normalizeRuntimeEvent(doc);
+  // Historical Mongo polling is a one-way fan-out only. Never re-forward
+  // stored runtime documents back into the AI ingest path or we create a loop.
+  return emitAttackLifecycle(payload, "mongo-runtime-poll");
+}
+
+
+function broadcastLiveAlert(doc) {
+  const payload = normalizeRuntimeEvent(doc);
+  return emitAttackLifecycle(payload, "live-ingest");
 }
 
 
@@ -117,23 +159,55 @@ async function pollRuntimeEvents() {
 
 
 async function startMongoRelay() {
+  if (relayTimer) {
+    return;
+  }
   await initializeRelayCursor();
   relayTimer = setInterval(() => {
     pollRuntimeEvents().catch((err) => {
       console.error("Runtime relay polling failed:", err.message);
+      updateRelayMode("stateless-relay", err);
     });
   }, RELAY_POLL_INTERVAL_MS);
 }
 
 
 async function connectMongo() {
-  await mongoose.connect(MONGO_URI, {
-    serverSelectionTimeoutMS: 5000,
-    connectTimeoutMS: 5000,
-    socketTimeoutMS: 5000,
-  });
-  console.log(`✅ Backend connected to MongoDB via ${MONGO_URI}`);
-  await startMongoRelay();
+  if (mongoose.connection.readyState === 1 || mongoose.connection.readyState === 2) {
+    return true;
+  }
+
+  try {
+    await mongoose.connect(MONGO_URI, {
+      serverSelectionTimeoutMS: 5000,
+      connectTimeoutMS: 5000,
+      socketTimeoutMS: 5000,
+    });
+    updateRelayMode("mongo-connected");
+    console.log(`✅ Backend connected to MongoDB via ${MONGO_URI}`);
+    await startMongoRelay();
+    return true;
+  } catch (err) {
+    updateRelayMode("stateless-relay", err);
+    console.warn(`⚠️ MongoDB unavailable. Backend staying online in Stateless Relay Mode: ${err.message}`);
+    return false;
+  }
+}
+
+
+function startMongoRetryLoop() {
+  if (mongoRetryTimer) {
+    return;
+  }
+  mongoRetryTimer = setInterval(() => {
+    if (mongoose.connection.readyState === 1 || mongoose.connection.readyState === 2) {
+      return;
+    }
+    connectMongo().catch((err) => {
+      updateRelayMode("stateless-relay", err);
+      console.warn(`⚠️ Mongo reconnect attempt failed: ${err.message}`);
+    });
+  }, MONGO_RETRY_INTERVAL_MS);
 }
 
 
@@ -143,6 +217,7 @@ app.use("/api/events", eventsRouter);
 app.use("/api/playbooks", playbooksRouter);
 app.use("/api/zerotrust", zeroTrustRouter);
 app.use("/api/dashboard", dashboardRouter);
+app.use("/api/overview", overviewRouter);
 
 app.get("/health", (req, res) => {
   res.json({
@@ -150,7 +225,10 @@ app.get("/health", (req, res) => {
     uptime: process.uptime(),
     timestamp: new Date().toISOString(),
     mongodb: mongoose.connection.readyState === 1 ? "connected" : "disconnected",
+    relayMode,
+    lastMongoError,
     mongoUri: MONGO_URI,
+    aiServiceUrl: AI_SERVICE_URL,
   });
 });
 
@@ -166,16 +244,7 @@ io.on("connection", (socket) => {
 
 app.post("/api/attack", (req, res) => {
   const attack = req.body || {};
-  const { event, decision, alert, log } = recordAttack(attack);
-  const stats = getDashboardStats();
-
-  console.log("[DEBUG - BACKEND] Alert detected in DB, broadcasting to Frontend...");
-  io.emit("attack", { event, decision, alert, log, stats });
-  io.emit("network_event", event);
-  io.emit("rl_decision", decision);
-  io.emit("attack_alert", alert);
-  io.emit("log_entry", log);
-  io.emit("dashboard_stats", stats);
+  const { event } = broadcastLiveAlert(attack);
 
   res.status(200).json({ ok: true, event_id: event.event_id });
 });
@@ -190,21 +259,20 @@ app.use((err, req, res, next) => {
 });
 
 
-connectMongo()
-  .then(() => {
-    server.listen(PORT, () => {
-      console.log(`🚀 Backend running on http://localhost:${PORT}`);
-      console.log(`🔌 WebSocket ready on ws://localhost:${PORT}`);
-    });
-  })
-  .catch((err) => {
-    console.error(`❌ Backend failed to connect to MongoDB: ${err.message}`);
-    process.exit(1);
+server.listen(PORT, () => {
+  console.log(`🚀 Backend running on http://localhost:${PORT}`);
+  console.log(`🔌 WebSocket ready on ws://localhost:${PORT}`);
+  startMongoRetryLoop();
+  connectMongo().catch((err) => {
+    updateRelayMode("stateless-relay", err);
+    console.warn(`⚠️ Initial Mongo bootstrap failed. Continuing in Stateless Relay Mode: ${err.message}`);
   });
+});
 
 
 process.on("SIGTERM", async () => {
   if (relayTimer) clearInterval(relayTimer);
+  if (mongoRetryTimer) clearInterval(mongoRetryTimer);
   await mongoose.disconnect();
   process.exit(0);
 });

@@ -16,12 +16,21 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from pymongo import MongoClient
 from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 
 from containment import ContainmentManager
+from modules.ml_detector import MLDetector
+from modules.overview_metrics import (
+    build_overview_summary,
+    build_topology_health,
+    resolve_window,
+    serialise_session,
+)
+
+from modules.risk_scorer import RiskScorer
 from rl_agent import TopologyAwareRLAgent
 
 
@@ -41,61 +50,14 @@ MONGO_URIS = [
     "mongodb://127.0.0.1:27017/cyberdefense",
 ]
 
-DEFAULT_TOPOLOGY = {
-    "name": "ALMCE Default Digital Twin",
-    "description": "Default zero-hour topology until an operator uploads a mission-specific digital twin.",
-    "metadata": {
-        "owner": "Axiom Defense",
-        "environment": "deployment",
-        "mode": "live-defense",
-    },
-    "nodes": [
-        {
-            "id": "203.0.113.14",
-            "label": "Internet Edge",
-            "zone": "internet",
-            "type": "attacker",
-            "role": "external",
-            "criticality": 0.15,
-            "health": 0.99,
-            "exposed": True,
-        },
-        {
-            "id": "10.20.0.10",
-            "label": "DMZ Gateway",
-            "zone": "dmz",
-            "type": "gateway",
-            "role": "gateway",
-            "criticality": 0.55,
-            "health": 0.96,
-            "exposed": True,
-        },
-        {
-            "id": "10.30.10.21",
-            "label": "Internal Identity",
-            "zone": "internal",
-            "type": "identity",
-            "role": "identity",
-            "criticality": 0.82,
-            "health": 0.95,
-            "exposed": False,
-        },
-        {
-            "id": "10.40.0.25",
-            "label": "Vault Cluster",
-            "zone": "secure",
-            "type": "crown_jewel",
-            "role": "vault",
-            "criticality": 1.0,
-            "health": 0.99,
-            "exposed": False,
-        },
-    ],
-    "edges": [
-        {"from": "203.0.113.14", "to": "10.20.0.10", "relation": "internet_ingress", "weight": 1.0},
-        {"from": "10.20.0.10", "to": "10.30.10.21", "relation": "dmz_to_internal", "weight": 1.0},
-        {"from": "10.30.10.21", "to": "10.40.0.25", "relation": "internal_to_secure", "weight": 1.0},
-    ],
+EMPTY_TOPOLOGY = {
+    "name": "ALMCE Live Digital Twin",
+    "description": "Live topology is created only from intercepted VM telemetry or operator-uploaded topology.",
+    "metadata": {"mode": "live-defense"},
+    "uploaded_at": None,
+    "nodes": [],
+    "edges": [],
+    "links": [],
 }
 
 SEVERITY_TO_CONFIDENCE = {
@@ -111,7 +73,10 @@ SEVERITY_TO_IMPACT = {
     "high": 0.32,
     "critical": 0.48,
 }
+SEVERITY_ORDER = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 ACTIVE_THREAT_WINDOW_SECONDS = 90
+OVERVIEW_RECORD_LIMIT = 5000
+OVERVIEW_EVENT_LIMIT = 120
 
 ATTACK_STAGE_MAP = {
     "port_scan": "reconnaissance",
@@ -119,21 +84,24 @@ ATTACK_STAGE_MAP = {
     "brute_force": "exploit",
     "credential_theft": "credential_access",
     "lateral_movement": "pivot",
+    "lateral_move_wmi": "pivot",
     "pivot": "pivot",
     "exploit": "exploit",
     "data_exfiltration": "exfiltration",
 }
 
 MITRE_RISK_WEIGHTS = {
-    "reconnaissance": 0.8,
-    "port_scan": 0.8,
-    "nmap_scan": 0.9,
+    "reconnaissance": 1.4,
+    "recon": 1.4,
+    "port_scan": 1.7,
+    "nmap_scan": 1.9,
     "exploit": 1.4,
     "brute_force": 1.5,
     "credential_access": 1.7,
     "credential_theft": 1.8,
     "pivot": 2.2,
     "lateral_movement": 2.4,
+    "lateral_move_wmi": 2.4,
     "exfiltration": 2.8,
     "data_exfiltration": 2.9,
 }
@@ -258,7 +226,30 @@ class TopologyUploadRequest(BaseModel):
     description: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
     nodes: List[TopologyNodeInput]
-    edges: List[TopologyEdgeInput]
+    edges: Optional[List[TopologyEdgeInput]] = None
+    links: Optional[List[TopologyEdgeInput]] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_edge_aliases(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+
+        normalized = dict(value)
+        raw_edges = normalized.get("edges")
+        raw_links = normalized.get("links")
+        if raw_edges is None and raw_links is not None:
+            normalized["edges"] = raw_links
+        if raw_links is None and raw_edges is not None:
+            normalized["links"] = raw_edges
+        return normalized
+
+    def normalized_payload(self) -> Dict[str, Any]:
+        payload = self.model_dump(by_alias=True, exclude_none=True)
+        normalized_edges = payload.get("edges") or payload.get("links") or []
+        payload["edges"] = deep_copy_json(normalized_edges)
+        payload["links"] = deep_copy_json(normalized_edges)
+        return payload
 
 
 class SimulationTriggerRequest(BaseModel):
@@ -305,6 +296,20 @@ class MongoRuntimeStore:
         self._client: Optional[MongoClient] = None
         self._collection: Optional[Collection] = None
         self._active_uri: Optional[str] = None
+        self._indexes_ready = False
+
+    def _ensure_indexes(self, collection: Collection) -> None:
+        if self._indexes_ready:
+            return
+        try:
+            collection.create_index([("timestamp", -1)], name="overview_timestamp_desc")
+            collection.create_index([("campaign_id", 1)], name="overview_campaign")
+            collection.create_index([("src_ip", 1)], name="overview_src_ip")
+            collection.create_index([("dst_ip", 1)], name="overview_dst_ip")
+            collection.create_index([("system_state", 1)], name="overview_system_state")
+            self._indexes_ready = True
+        except Exception as exc:
+            logger.warning("Runtime event index creation skipped: %s", exc)
 
     def ensure_connected(self) -> bool:
         with self._lock:
@@ -327,6 +332,7 @@ class MongoRuntimeStore:
                     self._client = client
                     self._collection = collection
                     self._active_uri = uri
+                    self._ensure_indexes(collection)
                     logger.info("Runtime store connected via %s", uri)
                     return True
                 except Exception as exc:
@@ -400,6 +406,101 @@ def infer_service_name(dst_port: int) -> str:
     }.get(dst_port, "custom-service")
 
 
+def normalize_attack_type(value: Any) -> str:
+    normalized = str(value or "").strip().lower()
+    aliases = {
+        "nmap_scan": "port_scan",
+        "lateral_move_wmi": "lateral_move_wmi",
+        "lateral_movewmi": "lateral_move_wmi",
+    }
+    return aliases.get(normalized, normalized)
+
+
+def stronger_severity(primary: str, secondary: str) -> str:
+    primary_normalized = str(primary or "low").lower()
+    secondary_normalized = str(secondary or "low").lower()
+    if SEVERITY_ORDER.get(secondary_normalized, 0) > SEVERITY_ORDER.get(primary_normalized, 0):
+        return secondary_normalized
+    return primary_normalized
+
+
+def classify_payload_with_ml(payload: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    feature_payload = ml_detector.build_feature_payload(payload)
+    detection = ml_detector.detect({**payload, **feature_payload})
+
+    sensor_attack_type = normalize_attack_type(payload.get("attack_type"))
+    sensor_severity = str(payload.get("severity") or "low").lower()
+    attack_probability = safe_float(detection.get("attack_probability"), 0.0)
+    detection_attack_type = normalize_attack_type(detection.get("attack_type"))
+    is_attack = bool(detection.get("is_attack"))
+    if sensor_attack_type in {"port_scan", "nmap_scan", "recon", "reconnaissance"}:
+        is_attack = True
+        attack_probability = max(attack_probability, 0.94)
+    elif not is_attack and sensor_attack_type and sensor_attack_type not in {"normal", "benign", "benign_traffic"} and attack_probability >= 0.45:
+        is_attack = True
+
+    if is_attack:
+        resolved_attack_type = detection_attack_type if detection_attack_type not in {"", "normal", "unknown_attack"} else sensor_attack_type or "anomalous_traffic"
+        resolved_severity = stronger_severity(str(detection.get("severity") or "medium").lower(), sensor_severity)
+    else:
+        resolved_attack_type = "normal"
+        resolved_severity = "low"
+
+    enriched_payload = {
+        **payload,
+        **feature_payload,
+        "attack_type": resolved_attack_type,
+        "severity": resolved_severity,
+        "sensor_attack_type": sensor_attack_type or None,
+    }
+    detection = {
+        **detection,
+        "is_attack": is_attack,
+        "attack_probability": round(attack_probability, 4),
+        "attack_type": resolved_attack_type,
+        "severity": resolved_severity,
+    }
+    risk = risk_scorer.score_detailed(
+        {
+            **enriched_payload,
+            "src_ip": payload.get("src_ip") or payload.get("source_ip"),
+            "dst_ip": payload.get("dst_ip") or payload.get("target_ip"),
+            "timestamp": payload.get("observed_at") or utcnow_iso(),
+        },
+        detection,
+    )
+    return enriched_payload, detection, risk
+
+
+def build_allow_decision_payload(detection: Dict[str, Any], risk: Dict[str, Any]) -> Dict[str, Any]:
+    top_features = risk.get("explanation_object", {}).get("top_features", [])
+    return {
+        "action": "ALLOW",
+        "action_scores": {"THROTTLE": -0.4, "ISOLATE_NODE": -0.6, "ALLOW": 0.9},
+        "explored": False,
+        "reward": 0.0,
+        "confidence": safe_float(detection.get("confidence"), 0.5),
+        "reward_details": {"attack_stopped": False, "risk_level": risk.get("level")},
+        "state_vector": [],
+        "state_explanation": {},
+        "learning_update": {
+            "state_key": "benign_traffic",
+            "td_target": 0.0,
+            "td_error": 0.0,
+            "updated_q_value": 0.0,
+            "epsilon": round(rl_agent.epsilon, 6),
+        },
+        "xai": {
+            "model": "ml_detector_risk_scorer",
+            "baseline": 0.0,
+            "state_vector": [],
+            "shap_values": {},
+            "top_features": top_features,
+            "summary": risk.get("explanation_object", {}).get("summary") or "Telemetry classified as benign by the sklearn ensemble.",
+        },
+    }
+
+
 def normalize_trigger_payload_shape(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(payload, dict):
         raise RequestValidationError(
@@ -435,11 +536,11 @@ def normalize_trigger_payload_shape(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 def normalize_topology(payload: Dict[str, Any]) -> Dict[str, Any]:
     raw_nodes = payload.get("nodes") or []
-    raw_edges = payload.get("edges") or []
+    raw_edges = payload.get("edges") or payload.get("links") or []
     if not raw_nodes:
         raise HTTPException(status_code=400, detail="Topology payload must contain nodes.")
     if not raw_edges:
-        raise HTTPException(status_code=400, detail="Topology payload must contain edges.")
+        raise HTTPException(status_code=400, detail="Topology payload must contain edges or links.")
 
     nodes: List[Dict[str, Any]] = []
     node_map: Dict[str, Dict[str, Any]] = {}
@@ -507,7 +608,7 @@ def load_runtime_topology() -> Dict[str, Any]:
             return normalize_topology(payload)
         except Exception as exc:
             logger.warning("Failed to load persisted topology: %s", exc)
-    return normalize_topology(DEFAULT_TOPOLOGY)
+    return deep_copy_json(EMPTY_TOPOLOGY)
 
 
 def save_runtime_topology(topology: Dict[str, Any]) -> None:
@@ -531,6 +632,8 @@ recent_heal_events: Deque[Dict[str, Any]] = deque(maxlen=120)
 
 runtime_store = MongoRuntimeStore(MONGO_URIS)
 rl_agent = TopologyAwareRLAgent()
+ml_detector = MLDetector()
+risk_scorer = RiskScorer()
 
 
 def get_current_topology() -> Dict[str, Any]:
@@ -701,8 +804,7 @@ def node_lookup(topology: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return {str(node["id"]): node for node in topology.get("nodes", [])}
 
 
-def normalize_trigger_event(trigger_request: SimulationTriggerRequest, topology: Dict[str, Any]) -> Dict[str, Any]:
-    payload = trigger_request.model_dump()
+def build_runtime_event_from_payload(payload: Dict[str, Any], topology: Dict[str, Any]) -> Dict[str, Any]:
     src_ip = payload.get("src_ip") or payload.get("source_ip")
     dst_ip = payload.get("dst_ip") or payload.get("target_ip")
     if not src_ip or not dst_ip:
@@ -731,7 +833,7 @@ def normalize_trigger_event(trigger_request: SimulationTriggerRequest, topology:
         "dst_ip": str(dst_ip),
         "source_ip": str(src_ip),
         "target_ip": str(dst_ip),
-        "attack_type": str(payload.get("attack_type") or "unknown").lower(),
+        "attack_type": normalize_attack_type(payload.get("attack_type") or "unknown"),
         "severity": severity,
         "connection_count": safe_int(payload.get("connection_count") or 1, 1),
         "duration": safe_float(payload.get("duration") or 0.1, 0.1),
@@ -759,6 +861,10 @@ def normalize_trigger_event(trigger_request: SimulationTriggerRequest, topology:
         "longitude": payload.get("longitude"),
         "confidence": SEVERITY_TO_CONFIDENCE.get(severity, 0.84),
     }
+
+
+def normalize_trigger_event(trigger_request: SimulationTriggerRequest, topology: Dict[str, Any]) -> Dict[str, Any]:
+    return build_runtime_event_from_payload(trigger_request.model_dump(), topology)
 
 
 def build_runtime_document(
@@ -865,8 +971,56 @@ def persist_runtime_document(document: Dict[str, Any]) -> Dict[str, Any]:
     return stored
 
 
+def process_runtime_payload(payload: Dict[str, Any], topology: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    enriched_payload, detection, risk = classify_payload_with_ml(payload)
+    event = build_runtime_event_from_payload(enriched_payload, topology)
+
+    if detection["is_attack"]:
+        containment_manager.observe_threat(event["src_ip"], event["dst_ip"], event["attack_type"])
+        decision_result = rl_agent.evaluate_transition(event, topology)
+        containment_result = apply_containment(event, decision_result["action"])
+    else:
+        decision_result = build_allow_decision_payload(detection, risk)
+        containment_result = {
+            "managed": False,
+            "action": decision_result["action"],
+            "status": "monitoring",
+            "detail": "Telemetry classified as benign by the sklearn ensemble.",
+        }
+
+    runtime_document = build_runtime_document(event, topology, decision_result, containment_result)
+    runtime_document["is_attack"] = bool(detection["is_attack"])
+    runtime_document["is_threat"] = bool(detection["is_attack"])
+    runtime_document["traffic_profile"] = payload.get("traffic_profile") or ("malicious" if detection["is_attack"] else "benign")
+    runtime_document["detection"] = {
+        "model": detection.get("model"),
+        "is_attack": bool(detection["is_attack"]),
+        "confidence": safe_float(detection.get("confidence"), 0.0),
+        "attack_probability": safe_float(detection.get("attack_probability"), 0.0),
+        "attack_type": detection.get("attack_type"),
+        "severity": detection.get("severity"),
+        "feature_importance": detection.get("feature_importance", []),
+        "feature_telemetry": detection.get("feature_telemetry", {}),
+        "sensor_attack_type": enriched_payload.get("sensor_attack_type"),
+    }
+    runtime_document["risk"] = {
+        "score": safe_float(risk.get("score"), 0.0),
+        "level": risk.get("level"),
+        "percentage": safe_float(risk.get("percentage"), 0.0),
+        "explanation": risk.get("explanation"),
+        "factors": risk.get("factors", []),
+        "explanation_object": risk.get("explanation_object", {}),
+        "recommended_action": risk.get("recommended_action"),
+    }
+    top_feature_importance = runtime_document["detection"].get("feature_importance", [])
+    if top_feature_importance:
+        runtime_document["response_reason"] = top_feature_importance[0].get("explanation", runtime_document.get("response_reason"))
+    return event, detection, risk, decision_result, runtime_document
+
+
 def apply_containment(event: Dict[str, Any], chosen_action: str) -> Dict[str, Any]:
-    if chosen_action not in {"BLOCK_IP", "ISOLATE_NODE"}:
+    containment_action = "BLOCK_IP" if chosen_action == "THROTTLE" else chosen_action
+    if containment_action not in {"BLOCK_IP", "ISOLATE_NODE"}:
         return {
             "managed": False,
             "action": chosen_action,
@@ -875,7 +1029,7 @@ def apply_containment(event: Dict[str, Any], chosen_action: str) -> Dict[str, An
         }
 
     return containment_manager.execute_containment(
-        action=chosen_action,
+        action=containment_action,
         source_ip=event["src_ip"],
         target_ip=event["dst_ip"],
         target_os=event["target_os"],
@@ -920,9 +1074,12 @@ def parse_iso_timestamp(value: Optional[str]) -> Optional[datetime]:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
         return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def calculate_node_risk_overlay(
@@ -1008,15 +1165,26 @@ def build_network_graph_payload() -> Dict[str, Any]:
     recent_docs = recent_runtime_documents(limit=200)
     topology = hydrate_topology_from_runtime_documents(recent_docs)
     node_index = node_lookup(topology)
-    active_sessions = containment_manager.active_sessions().get("sessions", [])
+    raw_sessions = containment_manager.active_sessions().get("sessions", [])
+    active_sessions = [serialise_session(session) for session in raw_sessions if isinstance(session, dict)]
+    confirmed_sessions = [
+        session
+        for session in active_sessions
+        if session.get("command_applied") and session.get("action") in {"BLOCK_IP", "ISOLATE_NODE"}
+    ]
     now = datetime.now(timezone.utc)
 
     node_telemetry = defaultdict(lambda: {"inbound": 0, "outbound": 0, "max_severity": "low", "latest_attack_weight": 0.0})
     active_edges: Dict[Tuple[str, str], Dict[str, Any]] = {}
     live_targets = set()
     severity_rank = {"low": 1, "medium": 2, "high": 3, "critical": 4}
-    blocked_sources = {session.get("source_ip") for session in active_sessions if session.get("action") == "BLOCK_IP"}
-    isolated_targets = {session.get("target_ip") for session in active_sessions if session.get("action") == "ISOLATE_NODE"}
+    blocked_sources = {session.get("source_ip") for session in confirmed_sessions if session.get("action") == "BLOCK_IP"}
+    isolated_targets = {session.get("target_ip") for session in confirmed_sessions if session.get("action") == "ISOLATE_NODE"}
+    blocked_pairs = {
+        (str(session.get("source_ip")), str(session.get("target_ip")))
+        for session in confirmed_sessions
+        if session.get("action") == "BLOCK_IP"
+    }
     healed_nodes = {heal.get("node_id") for heal in list(recent_heal_events)[:40]}
 
     for doc in recent_docs:
@@ -1055,6 +1223,10 @@ def build_network_graph_payload() -> Dict[str, Any]:
                 "technique": doc.get("attack_type") or "anomalous_traffic",
                 "severity": severity,
                 "last_seen": status_timestamp.isoformat() if status_timestamp else doc.get("timestamp"),
+                "simulated": bool(
+                    doc.get("campaign_id")
+                    or str(doc.get("event_kind") or "").lower() == "simulation_trigger"
+                ),
             }
 
     graph_nodes = []
@@ -1098,13 +1270,17 @@ def build_network_graph_payload() -> Dict[str, Any]:
     for edge in topology.get("edges", []):
         key = (str(edge["from"]), str(edge["to"]))
         overlay = active_edges.get(key) or active_edges.get((key[1], key[0]))
+        blocked_path = key in blocked_pairs or (key[1], key[0]) in blocked_pairs
         graph_edges.append(
             {
                 **edge,
-                "status": overlay["status"] if overlay else "monitored",
+                "status": "blocked" if blocked_path else (overlay["status"] if overlay else "monitored"),
                 "technique": overlay["technique"] if overlay else edge.get("relation"),
                 "severity": overlay["severity"] if overlay else None,
                 "last_seen": overlay["last_seen"] if overlay else None,
+                "simulated": bool(overlay.get("simulated")) if overlay else False,
+                "blocked_path": blocked_path,
+                "suspicious": bool(overlay and overlay["status"] == "active_attack"),
             }
         )
 
@@ -1119,6 +1295,13 @@ def build_network_graph_payload() -> Dict[str, Any]:
         edge_id = str(edge.get("id") or f"{edge.get('from')}->{edge.get('to')}")
         edge["forecast_hot"] = edge_id in forecast_edges
 
+    topology_health = build_topology_health({"nodes": graph_nodes})
+    blocked_paths = [
+        session
+        for session in confirmed_sessions
+        if session.get("action") in {"BLOCK_IP", "ISOLATE_NODE"}
+    ]
+
     return {
         "name": topology.get("name"),
         "description": topology.get("description"),
@@ -1126,18 +1309,30 @@ def build_network_graph_payload() -> Dict[str, Any]:
         "uploaded_at": topology.get("uploaded_at"),
         "nodes": graph_nodes,
         "edges": graph_edges,
+        "links": graph_edges,
         "active_sessions": active_sessions,
+        "blocked_paths": blocked_paths,
         "summary": {
             "node_count": len(graph_nodes),
             "edge_count": len(graph_edges),
             "active_attacks": sum(1 for node in graph_nodes if node["status"] == "active_attack"),
-            "isolated_nodes": sum(1 for node in graph_nodes if node["status"] == "isolated"),
+            "isolated_nodes": topology_health["isolated_nodes"],
+            "healthy_nodes": topology_health["healthy_nodes"],
+            "managed_nodes": topology_health["managed_nodes"],
+            "compromised_nodes": topology_health["compromised_nodes"],
+            "suspected_nodes": topology_health["suspected_nodes"],
+            "honeypot_nodes": topology_health["honeypot_nodes"],
+            "blocked_path_count": len(blocked_paths),
+            "suspicious_edges": sum(1 for edge in graph_edges if edge.get("suspicious")),
+            "confirmed_blocked_edges": sum(1 for edge in graph_edges if edge.get("blocked_path")),
+            "simulated_edges": sum(1 for edge in graph_edges if edge.get("simulated")),
             "average_risk_weight": round(
                 sum(safe_float(node.get("risk_weight"), 0.0) for node in graph_nodes) / max(len(graph_nodes), 1),
                 2,
             ),
             "max_risk_weight": round(max((safe_float(node.get("risk_weight"), 0.0) for node in graph_nodes), default=0.0), 2),
             "forecast_path": forecast_path,
+            "health_definition": topology_health["definition"],
         },
     }
 
@@ -1210,23 +1405,36 @@ def build_trust_scores_payload() -> Dict[str, Any]:
 
 
 def build_model_metrics_payload() -> Dict[str, Any]:
+    if not ml_detector.is_trained:
+        ml_detector.train(runtime_events=recent_runtime_documents(limit=250))
+    metrics = ml_detector.get_performance_metrics()
     stats = rl_agent.stats()
     rl_confidence = min(0.985, 0.8 + min(stats["total_updates"], 500) / 2500.0)
     return {
-        "individual_models": {
-            "lr": 0.842,
-            "dt": 0.889,
-            "rf": 0.947,
-            "svm": 0.916,
-        },
-        "ensemble_accuracy": 0.958,
-        "precision": 0.943,
-        "recall": 0.931,
-        "f1_score": 0.937,
-        "training_samples": 128760,
+        **metrics,
         "rl_policy_confidence": round(rl_confidence, 4),
         "rl_total_updates": stats["total_updates"],
     }
+
+
+def build_overview_payload(range_key: str = "24h") -> Dict[str, Any]:
+    window = resolve_window(range_key)
+    store_available = runtime_store.ensure_connected()
+    documents = recent_runtime_documents(limit=OVERVIEW_RECORD_LIMIT)
+    graph = build_network_graph_payload()
+    model_metrics = build_model_metrics_payload()
+    sessions = containment_manager.active_sessions().get("sessions", [])
+    return build_overview_summary(
+        documents=documents,
+        graph=graph,
+        rl_stats=rl_agent.stats(),
+        model_metrics=model_metrics,
+        active_sessions=sessions,
+        range_key=window["key"],
+        recent_event_limit=OVERVIEW_EVENT_LIMIT,
+        sample_limit=OVERVIEW_RECORD_LIMIT,
+        runtime_store_available=store_available or bool(documents),
+    )
 
 
 def build_honeypot_captures_payload() -> Dict[str, Any]:
@@ -1292,8 +1500,8 @@ def build_single_simulation_preview() -> Dict[str, Any]:
     return {
         "attack_type": "port_scan",
         "severity": "low",
-        "src_ip": source_node["id"] if source_node else "203.0.113.14",
-        "dst_ip": target_node["id"] if target_node else "10.40.0.25",
+        "src_ip": source_node["id"] if source_node else None,
+        "dst_ip": target_node["id"] if target_node else None,
         "mitre_id": "T1046",
         "duration_seconds": 5,
         "indicators": ["connection_count_spike", "service_enumeration", "tcp_syn_burst"],
@@ -1330,7 +1538,7 @@ def build_red_team_campaign_payload() -> Dict[str, Any]:
 def generate_training_events(topology: Dict[str, Any], episodes: int) -> List[Dict[str, Any]]:
     nodes = topology.get("nodes", [])
     if len(nodes) < 2:
-        nodes = DEFAULT_TOPOLOGY["nodes"]
+        return []
     templates = [
         ("port_scan", "reconnaissance", "low", 42, 2.0, 72, 0.1, 80),
         ("brute_force", "exploit", "medium", 166, 11.6, 512, 3.2, 22),
@@ -1457,7 +1665,7 @@ async def upload_network_topology(request: Request) -> Dict[str, Any]:
             ) from exc
 
         topology_request = TopologyUploadRequest.model_validate(payload)
-        normalized = set_current_topology(topology_request.model_dump(by_alias=True))
+        normalized = set_current_topology(topology_request.normalized_payload())
         return {
             "status": "success",
             "message": "Digital twin topology uploaded.",
@@ -1474,6 +1682,62 @@ async def upload_network_topology(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail="Failed to upload topology") from exc
 
 
+@app.post("/api/v1/telemetry/ingest")
+async def ingest_live_telemetry(request: Request) -> Dict[str, Any]:
+    try:
+        raw_body = await request.body()
+        raw_text = raw_body.decode("utf-8", errors="replace")
+        if not raw_text.strip():
+            raise RequestValidationError(
+                [
+                    {
+                        "type": "missing",
+                        "loc": ("body",),
+                        "msg": "Request body is empty",
+                        "input": raw_text,
+                    }
+                ],
+                body=raw_text,
+            )
+
+        try:
+            parsed_payload = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise RequestValidationError(
+                [
+                    {
+                        "type": "json_invalid",
+                        "loc": ("body",),
+                        "msg": f"Invalid JSON at character {exc.pos}: {exc.msg}",
+                        "input": raw_text,
+                    }
+                ],
+                body=raw_text,
+            ) from exc
+
+        normalized_payload = normalize_trigger_payload_shape(parsed_payload)
+        topology = ensure_live_topology_entities(normalized_payload)
+        event, detection, risk, decision_result, runtime_document = process_runtime_payload(normalized_payload, topology)
+        stored_document = persist_runtime_document(runtime_document)
+
+        return {
+            "status": "accepted",
+            "runtime_event_id": stored_document["runtime_event_id"],
+            "insertion_id": stored_document["_id"],
+            "ml_detection": detection,
+            "risk": risk,
+            "chosen_action": decision_result["action"],
+            "containment": stored_document.get("containment"),
+            "runtime_document": stored_document,
+            "topology_summary": build_network_graph_payload()["summary"],
+        }
+    except (HTTPException, RequestValidationError):
+        raise
+    except Exception as exc:
+        logger.exception("Failed to ingest live telemetry")
+        raise HTTPException(status_code=500, detail="Failed to ingest live telemetry") from exc
+
+
 @app.get("/api/v1/network/graph")
 async def get_network_graph() -> JSONResponse:
     try:
@@ -1481,6 +1745,18 @@ async def get_network_graph() -> JSONResponse:
     except Exception as exc:
         logger.exception("Failed to build network graph")
         raise HTTPException(status_code=500, detail="Failed to build network graph") from exc
+
+
+@app.get("/api/v1/overview/summary")
+async def get_overview_summary(
+    time_range: str = Query(default="24h", alias="range"),
+) -> JSONResponse:
+    try:
+        range_key = resolve_window(time_range)["key"]
+        return JSONResponse(content=build_overview_payload(range_key))
+    except Exception as exc:
+        logger.exception("Failed to build overview summary")
+        raise HTTPException(status_code=500, detail="Failed to build overview summary") from exc
 
 
 @app.get("/api/data/network-topology")
@@ -1555,16 +1831,33 @@ async def train_rl(episodes: int = Query(default=200, ge=10, le=2000)) -> Dict[s
 @app.post("/api/ml/train")
 async def train_ml() -> Dict[str, Any]:
     try:
-        metrics = build_model_metrics_payload()
-        metrics["training_samples"] += 512
-        metrics["ensemble_accuracy"] = round(min(0.972, metrics["ensemble_accuracy"] + 0.004), 4)
-        metrics["precision"] = round(min(0.968, metrics["precision"] + 0.003), 4)
-        metrics["recall"] = round(min(0.963, metrics["recall"] + 0.004), 4)
-        metrics["f1_score"] = round(min(0.966, metrics["f1_score"] + 0.004), 4)
-        return {"status": "retrained", "metrics": metrics}
+        runtime_events = recent_runtime_documents(limit=400)
+        training_result = ml_detector.train(runtime_events=runtime_events)
+        return {
+            "status": "retrained",
+            "metrics": {
+                **training_result["metrics"],
+                "runtime_training_events": len(runtime_events),
+                "rl_total_updates": rl_agent.stats()["total_updates"],
+            },
+        }
     except Exception as exc:
         logger.exception("Failed to retrain model metrics")
         raise HTTPException(status_code=500, detail="Failed to retrain ML metrics") from exc
+
+
+@app.post("/api/detect")
+async def detect_runtime_telemetry(request: Request) -> Dict[str, Any]:
+    try:
+        payload = await request.json()
+        normalized_payload = normalize_trigger_payload_shape(payload)
+        _, detection, risk = classify_payload_with_ml(normalized_payload)
+        return {"status": "classified", "detection": detection, "risk": risk}
+    except (HTTPException, RequestValidationError):
+        raise
+    except Exception as exc:
+        logger.exception("Failed to classify telemetry payload")
+        raise HTTPException(status_code=500, detail="Failed to classify telemetry payload") from exc
 
 
 @app.get("/api/honeypot/stats")
@@ -1647,25 +1940,23 @@ async def trigger_simulation(request: Request) -> Dict[str, Any]:
             ) from exc
 
         normalized_payload = normalize_trigger_payload_shape(parsed_payload)
-        trigger_request = SimulationTriggerRequest.model_validate(normalized_payload)
+        SimulationTriggerRequest.model_validate(normalized_payload)
         topology = ensure_live_topology_entities(normalized_payload)
-        event = normalize_trigger_event(trigger_request, topology)
-        containment_manager.observe_threat(event["src_ip"], event["dst_ip"], event["attack_type"])
-        rl_result = rl_agent.evaluate_transition(event, topology)
-        containment_result = apply_containment(event, rl_result["action"])
-        runtime_document = build_runtime_document(event, topology, rl_result, containment_result)
+        event, detection, risk, rl_result, runtime_document = process_runtime_payload(normalized_payload, topology)
         stored_document = persist_runtime_document(runtime_document)
 
         return {
             "status": "logged",
             "runtime_event_id": stored_document["runtime_event_id"],
             "insertion_id": stored_document["_id"],
+            "ml_detection": detection,
+            "risk": risk,
             "chosen_action": rl_result["action"],
-            "decision_source": "topology_aware_q_learning",
+            "decision_source": "topology_aware_deep_q_network",
             "reward": rl_result["reward"],
             "learning_update": rl_result["learning_update"],
             "xai": rl_result["xai"],
-            "containment": containment_result,
+            "containment": stored_document.get("containment"),
             "runtime_document": stored_document,
             "topology_summary": build_network_graph_payload()["summary"],
         }

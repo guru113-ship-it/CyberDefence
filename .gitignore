@@ -25,6 +25,9 @@ volumes/
 *.db
 *.sqlite
 *.sqlite3
-. c o d e x - t e m p / 
- 
- 
+.codex-temp/
+.demo/
+.demo.env
+.venv*/
+**/.demo-state/
+ai-service/runtime_topology.json

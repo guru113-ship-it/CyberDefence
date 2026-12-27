@@ -1,0 +1,16 @@
+node_modules
+build
+dist
+.git
+*.log
+.env*
+.demo*
+.venv*
+venv
+**/__pycache__
+*.pyc
+*.pkl
+*.bin
+data
+runtime_topology.json
+containment_state.json

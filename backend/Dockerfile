@@ -1,14 +1,8 @@
-FROM node:20-alpine
-
+FROM node:22-alpine
 WORKDIR /app
-
-# Install deps first
 COPY package*.json ./
 RUN npm ci --omit=dev
-
-# Copy source
 COPY . .
-
+USER node
 EXPOSE 4000
-
 CMD ["node", "server.js"]

@@ -1,21 +1,10 @@
 FROM python:3.11-slim
-
 WORKDIR /app
-
-# System deps
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl build-essential libpcap-dev iproute2 && rm -rf /var/lib/apt/lists/*
-
-# Python deps first (layer caching)
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Copy source
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 && \
+    pip install --no-cache-dir -r requirements.txt && \
+    useradd --create-home axiom && mkdir /state && chown axiom /state
 COPY . .
-
-# Create models dir
-RUN mkdir -p /app/models /tmp
-
+USER axiom
 EXPOSE 8000
-
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--log-level", "info"]
+CMD ["uvicorn","main:app","--host","0.0.0.0","--port","8000","--workers","1","--no-access-log"]

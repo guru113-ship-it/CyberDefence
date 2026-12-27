@@ -403,7 +403,7 @@ class TopologyAwareRLAgent:
             for key, value in sorted(shap_values.items(), key=lambda item: abs(item[1]), reverse=True)
         ]
         summary = (
-            f"{action} was selected by the DQN from threat level {explanation['threat_level']:.2f}, "
+            f"{action} was proposed by the rule-assisted DQN policy from threat level {explanation['threat_level']:.2f}, "
             f"criticality {explanation['target_criticality']:.2f}, and telemetry volume "
             f"{explanation['telemetry_volume']:.2f}."
         )

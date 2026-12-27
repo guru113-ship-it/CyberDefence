@@ -1,0 +1,294 @@
+{
+  "schema": "socket-window-60-v1",
+  "poll_seconds": 0.25,
+  "sklearn": "1.4.2",
+  "training": {
+    "46": {
+      "botnet": 849,
+      "normal": 1688
+    },
+    "48": {
+      "botnet": 41,
+      "normal": 490
+    },
+    "50": {
+      "botnet": 77146,
+      "normal": 11921
+    },
+    "51": {
+      "botnet": 82,
+      "normal": 5338
+    },
+    "52": {
+      "botnet": 6,
+      "normal": 224
+    }
+  },
+  "tests": {
+    "47": {
+      "botnet": 4600,
+      "normal": 2726,
+      "rules": {
+        "tp": 3963,
+        "fp": 121,
+        "tn": 2605,
+        "fn": 637,
+        "precision": 0.97037,
+        "recall": 0.86152,
+        "f1": 0.91271,
+        "false_positive_rate": 0.04439,
+        "accuracy": 0.89653
+      },
+      "model": {
+        "tp": 4198,
+        "fp": 16,
+        "tn": 2710,
+        "fn": 402,
+        "precision": 0.9962,
+        "recall": 0.91261,
+        "f1": 0.95258,
+        "false_positive_rate": 0.00587,
+        "accuracy": 0.94294
+      },
+      "combined": {
+        "tp": 4304,
+        "fp": 137,
+        "tn": 2589,
+        "fn": 296,
+        "precision": 0.96915,
+        "recall": 0.93565,
+        "f1": 0.95211,
+        "false_positive_rate": 0.05026,
+        "accuracy": 0.9409
+      },
+      "poll_estimate": {
+        "botnet": 2714,
+        "normal": 1555,
+        "rules": {
+          "tp": 775,
+          "fp": 41,
+          "tn": 1514,
+          "fn": 1939,
+          "precision": 0.94975,
+          "recall": 0.28556,
+          "f1": 0.43909,
+          "false_positive_rate": 0.02637,
+          "accuracy": 0.53619
+        },
+        "model": {
+          "tp": 1159,
+          "fp": 6,
+          "tn": 1549,
+          "fn": 1555,
+          "precision": 0.99485,
+          "recall": 0.42704,
+          "f1": 0.59758,
+          "false_positive_rate": 0.00386,
+          "accuracy": 0.63434
+        },
+        "combined": {
+          "tp": 1288,
+          "fp": 47,
+          "tn": 1508,
+          "fn": 1426,
+          "precision": 0.96479,
+          "recall": 0.47458,
+          "f1": 0.63621,
+          "false_positive_rate": 0.03023,
+          "accuracy": 0.65495
+        }
+      },
+      "live_poll_estimate": {
+        "botnet": 2822,
+        "normal": 1789,
+        "rules": {
+          "tp": 777,
+          "fp": 100,
+          "tn": 1689,
+          "fn": 2045,
+          "precision": 0.88597,
+          "recall": 0.27534,
+          "f1": 0.42011,
+          "false_positive_rate": 0.0559,
+          "accuracy": 0.53481
+        },
+        "model": {
+          "tp": 2008,
+          "fp": 13,
+          "tn": 1776,
+          "fn": 814,
+          "precision": 0.99357,
+          "recall": 0.71155,
+          "f1": 0.82924,
+          "false_positive_rate": 0.00727,
+          "accuracy": 0.82065
+        },
+        "combined": {
+          "tp": 2023,
+          "fp": 113,
+          "tn": 1676,
+          "fn": 799,
+          "precision": 0.9471,
+          "recall": 0.71687,
+          "f1": 0.81605,
+          "false_positive_rate": 0.06316,
+          "accuracy": 0.80221
+        }
+      }
+    },
+    "53": {
+      "botnet": 361,
+      "normal": 3037,
+      "rules": {
+        "tp": 0,
+        "fp": 223,
+        "tn": 2814,
+        "fn": 361,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "false_positive_rate": 0.07343,
+        "accuracy": 0.82813
+      },
+      "model": {
+        "tp": 1,
+        "fp": 6,
+        "tn": 3031,
+        "fn": 360,
+        "precision": 0.14286,
+        "recall": 0.00277,
+        "f1": 0.00543,
+        "false_positive_rate": 0.00198,
+        "accuracy": 0.89229
+      },
+      "combined": {
+        "tp": 1,
+        "fp": 229,
+        "tn": 2808,
+        "fn": 360,
+        "precision": 0.00435,
+        "recall": 0.00277,
+        "f1": 0.00338,
+        "false_positive_rate": 0.0754,
+        "accuracy": 0.82666
+      },
+      "poll_estimate": {
+        "botnet": 343,
+        "normal": 1863,
+        "rules": {
+          "tp": 0,
+          "fp": 0,
+          "tn": 1863,
+          "fn": 343,
+          "precision": null,
+          "recall": 0.0,
+          "f1": 0.0,
+          "false_positive_rate": 0.0,
+          "accuracy": 0.84451
+        },
+        "model": {
+          "tp": 1,
+          "fp": 5,
+          "tn": 1858,
+          "fn": 342,
+          "precision": 0.16667,
+          "recall": 0.00292,
+          "f1": 0.00573,
+          "false_positive_rate": 0.00268,
+          "accuracy": 0.8427
+        },
+        "combined": {
+          "tp": 1,
+          "fp": 5,
+          "tn": 1858,
+          "fn": 342,
+          "precision": 0.16667,
+          "recall": 0.00292,
+          "f1": 0.00573,
+          "false_positive_rate": 0.00268,
+          "accuracy": 0.8427
+        }
+      },
+      "live_poll_estimate": {
+        "botnet": 359,
+        "normal": 2038,
+        "rules": {
+          "tp": 0,
+          "fp": 0,
+          "tn": 2038,
+          "fn": 359,
+          "precision": null,
+          "recall": 0.0,
+          "f1": 0.0,
+          "false_positive_rate": 0.0,
+          "accuracy": 0.85023
+        },
+        "model": {
+          "tp": 1,
+          "fp": 6,
+          "tn": 2032,
+          "fn": 358,
+          "precision": 0.14286,
+          "recall": 0.00279,
+          "f1": 0.00546,
+          "false_positive_rate": 0.00294,
+          "accuracy": 0.84814
+        },
+        "combined": {
+          "tp": 1,
+          "fp": 6,
+          "tn": 2032,
+          "fn": 358,
+          "precision": 0.14286,
+          "recall": 0.00279,
+          "f1": 0.00546,
+          "false_positive_rate": 0.00294,
+          "accuracy": 0.84814
+        }
+      }
+    }
+  },
+  "calibration": {
+    "45": {
+      "botnet": 1197,
+      "normal": 9547,
+      "rules": {
+        "tp": 940,
+        "fp": 203,
+        "tn": 9344,
+        "fn": 257,
+        "precision": 0.8224,
+        "recall": 0.7853,
+        "f1": 0.80342,
+        "false_positive_rate": 0.02126,
+        "accuracy": 0.95719
+      },
+      "model": {
+        "tp": 1042,
+        "fp": 41,
+        "tn": 9506,
+        "fn": 155,
+        "precision": 0.96214,
+        "recall": 0.87051,
+        "f1": 0.91404,
+        "false_positive_rate": 0.00429,
+        "accuracy": 0.98176
+      },
+      "combined": {
+        "tp": 1076,
+        "fp": 244,
+        "tn": 9303,
+        "fn": 121,
+        "precision": 0.81515,
+        "recall": 0.89891,
+        "f1": 0.85499,
+        "false_positive_rate": 0.02556,
+        "accuracy": 0.96603
+      }
+    }
+  },
+  "fitted": 9380,
+  "positives": 2978,
+  "threshold": 0.79,
+  "weights_sha256": "44cbd60bf4b7c09269fd5b184046b7356688921813106a5de41e702c18602bae"
+}

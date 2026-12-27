@@ -1,12 +1,12 @@
 import React from 'react';
 
 const NAV_ICONS = {
-  overview: '⬡', ai: '🧠', logs: '📋',
+  overview: '⬡', live: '◉', ai: '🧠', logs: '📋',
   alerts: '⚠', network: '🕸', redteam: '🎯', honeypot: '🍯',
   trust: '👤',
 };
 
-export default function Sidebar({ activeView, onNavigate, views, alerts }) {
+export default function Sidebar({ monitoring, activeView, onNavigate, views, alerts, health, connected }) {
   const criticalCount = alerts.filter(a => a.severity === 'critical').length;
   const highCount = alerts.filter(a => a.severity === 'high').length;
 
@@ -22,12 +22,13 @@ export default function Sidebar({ activeView, onNavigate, views, alerts }) {
       <div className="sidebar-status" style={{ padding: '8px 16px 12px', borderBottom: '1px solid rgba(14,77,107,0.4)' }}>
         <div style={{ fontFamily: "'Share Tech Mono'", fontSize: 9, color: '#38bdf8', letterSpacing: '0.15em', marginBottom: 6 }}>SYSTEM STATUS</div>
         {[
-          { label: 'AI Engine', ok: true },
-          { label: 'RL Agent', ok: true },
-          { label: 'Red Team', ok: true },
-          { label: 'Honeypot', ok: true },
-          { label: 'MongoDB', ok: false },
-        ].map(({ label, ok }) => (
+          { label: 'Live sensor', ok: monitoring?.status === 'online' && monitoring?.ml === 'ready' && ['tcp','defender','logons'].every(k=>monitoring[k]==='reading'), value: monitoring?.status },
+          { label: 'AI Engine', ok: health?.ai === 'ready' },
+          { label: 'Classifier', ok: health?.model_ready },
+          { label: 'DQN updates', ok: health?.rl_updates > 0, value: health?.rl_updates },
+          { label: 'Socket.IO', ok: connected },
+          { label: 'MongoDB', ok: health?.mongodb === 'connected' },
+        ].map(({ label, ok, value }) => (
           <div key={label} style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
             <div style={{
               width: 6, height: 6, borderRadius: '50%',
@@ -37,7 +38,7 @@ export default function Sidebar({ activeView, onNavigate, views, alerts }) {
             }} />
             <span style={{ fontFamily: "'Share Tech Mono'", fontSize: 10, color: '#7dd3fc' }}>{label}</span>
             <span style={{ marginLeft: 'auto', fontFamily: "'Share Tech Mono'", fontSize: 9, color: ok ? '#10b981' : '#f59e0b' }}>
-              {ok ? 'ON' : 'WARN'}
+              {value ?? (ok ? 'ON' : '—')}
             </span>
           </div>
         ))}
@@ -87,6 +88,7 @@ export default function Sidebar({ activeView, onNavigate, views, alerts }) {
               <span style={{ fontFamily: isActive ? 'Orbitron' : "'Share Tech Mono'", fontSize: isActive ? 10 : 11, letterSpacing: '0.05em', fontWeight: isActive ? 700 : 400 }}>
                 {label.toUpperCase()}
               </span>
+              {key === 'live' && monitoring?.alerts?.length > 0 && <strong style={{marginLeft:'auto', color:'#fb7185'}}>{monitoring.alerts.length}</strong>}
               {isAlerts && alerts.length > 0 && (
                 <span style={{
                   marginLeft: 'auto', background: '#ef4444', color: '#fff',
@@ -103,7 +105,7 @@ export default function Sidebar({ activeView, onNavigate, views, alerts }) {
 
       <div className="sidebar-footer" style={{ padding: '8px 16px', borderTop: '1px solid rgba(14,77,107,0.4)' }}>
         <div style={{ fontFamily: "'Share Tech Mono'", fontSize: 9, color: '#1e4d6b', textAlign: 'center', letterSpacing: '0.1em' }}>
-          AXIOM DEFENSE v1.0.0
+          AXIOM DEFENSE · DEMO
         </div>
       </div>
     </aside>

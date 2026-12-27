@@ -34,15 +34,20 @@ Detailed analytics do not render on the default Overview. They remain available 
 
 ## Data flow
 
-- **KPI and incident data:** `GET /api/overview/summary?range=1h|6h|24h|7d`
-  through the backend on port `4000`.
-- **Topology:** `GET /api/v1/network/graph` directly from the AI service on port `8000`.
-- **Live updates:** Socket.IO fan-out (`attack`, `network_event`, `log_entry`,
-  `attack_alert`, `rl_decision`) is deduplicated by `event_id` / id before rendering.
-- **Refresh behavior:** 15-second summary poll, debounced event-driven refresh, and a
-  refresh on socket reconnection. The command-strip live control pauses automatic
-  refresh; manual refresh remains available.
-- **No duplicate subscriptions:** `useSocket` owns the single socket connection.
+The native dashboard and its authenticated gateway share port 4000. Compose serves
+the dashboard on port 3000 through nginx. The host sensor alone posts captured flows
+directly to FastAPI on loopback port 8000.
+
+- The summary request uses `GET /api/overview/summary?range=1h|6h|24h|7d`.
+- The 3D component fetches `GET /ai/api/v1/network/graph` through the same origin.
+- `useSocket` subscribes to authenticated `runtime_event` messages. The browser
+  merges `/api/history` by runtime ID and revision on connection and reconnect.
+- The Overview has a 15-second poll plus event and reconnect refresh. The header
+  reports the 24-hour window and current topology health. The selected window
+  applies to Overview event metrics. Model and health data are current snapshots.
+- Normal flows never create attack alerts. A loopback observation appears as one
+  local node without an invented link. The separate synthetic fixture is labelled.
+  New demo decisions are proposals and do not count as confirmed blocks.
 
 ## KPI contract
 
@@ -121,41 +126,13 @@ Rules:
   is missing.
 - Graph selection is read-only and this is stated in both inspectors.
 
-## Validation
+## Validation and limits
 
-```powershell
-# Frontend tests (Jest / react-scripts)
-cd frontend
-$env:CI = 'true'
-npm test -- --watchAll=false
+See the [project guide](PROJECT_GUIDE.md) for tests, identity requirements and the
+native integration results, and the [demo runbook](FINAL_DEMO.md) for exact startup
+commands. API calls need an authenticated session. Old direct unauthenticated UI
+URLs and copied virtual environments are outside the supported launch path.
 
-# Frontend production build
-npm run build
-
-# Backend route tests
-cd ../backend
-npm test
-
-# AI overview-metric tests
-cd ../ai-service
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-```
-
-Live API checks used during development:
-
-```powershell
-Invoke-RestMethod 'http://localhost:4000/api/overview/summary?range=24h'
-Invoke-RestMethod 'http://localhost:8000/api/v1/network/graph'
-```
-
-## Known limitations
-
-- The AI service is expected at `http://localhost:8000` unless
-  `REACT_APP_AI_URL` is set; the backend proxy uses `AI_SERVICE_URL`.
-- With an empty topology, the graph correctly remains in `AWAITING TELEMETRY`; it does
-  not render placeholder nodes or simulated attacks.
-- The synthetic holdout baseline remains labelled as synthetic until runtime-labelled
-  samples exist. It must not be presented as production detection performance.
-- Frontend bundle size is dominated by the existing Three.js force-graph stack; no new
-  graph or UI framework was introduced.
-
+Holdout recall is based on the generator. The positive reward percentage describes
+a training signal. A forecast is a heuristic score. The graph renders no placeholder
+attacks on an empty installation. Recent lists and summary history are bounded.

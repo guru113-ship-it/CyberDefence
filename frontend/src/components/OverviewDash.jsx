@@ -25,8 +25,8 @@ const KPI_META = {
   attacks_blocked: { label: 'ATTACKS BLOCKED', code: 'BLK', color: '#10b981' },
   active_incidents: { label: 'ACTIVE INCIDENTS', code: 'INC', color: '#f59e0b' },
   detection_rate: { label: 'HOLDOUT RECALL', code: 'DET', color: '#f59e0b' },
-  rl_performance: { label: 'RL AGENT', code: 'RL', color: '#a855f7' },
-  healthy_nodes: { label: 'HEALTHY NODES', code: 'NET', color: '#10b981' },
+  rl_performance: { label: 'TRAINING REWARD +', code: 'RL', color: '#a855f7' },
+  healthy_nodes: { label: 'HEALTHY NOW', code: 'NET', color: '#10b981' },
 };
 
 const ACTIVE_ALERT_STATES = new Set(['active', 'open', 'investigating', 'acknowledged']);
@@ -305,9 +305,9 @@ function buildLiveItems(events, decisions, alerts) {
       id: `event-${event.event_id}`,
       kind: 'DET',
       timestamp: event.timestamp,
-      title: titleCase(event.attack_type || 'traffic detection'),
-      meta: `${event.src_ip || '—'} → ${event.dst_ip || '—'}`,
-      outcome: blocked ? 'BLOCKED' : String(event.action || event.system_state || 'OBSERVED').replace(/_/g, ' ').toUpperCase(),
+      title: titleCase(event.attack_type || 'traffic detection') + ' · risk ' + (event.risk_level || 'unknown') + ' · ' + (event.provenance || 'legacy'),
+      meta: `${event.event_id} · ${event.src_ip}:${event.src_port ?? '?'} → ${event.dst_ip}:${event.dst_port ?? '?'} ${event.protocol || ''}`,
+      outcome: blocked ? 'BLOCKED' : event.outcome === 'demo_proposal' ? 'PROPOSED' : 'OBSERVED',
       outcomeColor: blocked ? '#10b981' : severityColor(event.severity),
       severity: event.severity,
       simulated: event.is_simulated,
@@ -323,10 +323,10 @@ function buildLiveItems(events, decisions, alerts) {
       timestamp: decision.timestamp,
       title: titleCase(decision.action || 'policy decision'),
       meta: decision.reason || decision.system_state || 'No rationale recorded',
-      outcome: decision.blocked ? 'APPLIED' : 'PROPOSED',
+      outcome: (decision.blocked || decision.confirmed_block) ? 'APPLIED' : 'PROPOSED',
       outcomeColor: decision.blocked ? '#10b981' : '#a855f7',
       severity: decision.severity,
-      simulated: decision.simulated,
+      simulated: decision.simulated || decision.is_simulated,
       target: 'ai',
     });
   });
@@ -410,7 +410,7 @@ function LiveFeedPanel({
               <span className="overview-feed-time">{formatUtcClock(item.timestamp)}</span>
               <span className="overview-feed-body">
                 <span className="overview-feed-title">{item.title}</span>
-                <span className="overview-feed-meta">{item.meta}</span>
+                <span className="overview-feed-meta" style={{whiteSpace:"normal",overflowWrap:"anywhere"}}>{item.meta}</span>
               </span>
               <span className="overview-feed-outcome">
                 {item.simulated && <span className="overview-mini-tag sim">SIM</span>}
@@ -598,15 +598,15 @@ export default function OverviewDash({ socket = {}, onNavigate }) {
   const kpis = summary?.kpis || {};
   const rangeLabel = summary?.window?.label || `${range} window`;
   const liveEvents = useMemo(
-    () => mergeEvents(summary?.recent_events, networkEvents),
+    () => mergeEvents(networkEvents, summary?.recent_events).filter(e => !summary?.window || Date.parse(e.timestamp)>=Date.parse(summary.window.start)),
     [networkEvents, summary?.recent_events]
   );
   const mergedAlerts = useMemo(
-    () => mergeByKey(summary?.recent_alerts, alerts, 'alert_id'),
+    () => mergeByKey(alerts, summary?.recent_alerts, 'alert_id').filter(e=>!summary?.window || Date.parse(e.timestamp)>=Date.parse(summary.window.start)),
     [alerts, summary?.recent_alerts]
   );
   const mergedDecisions = useMemo(
-    () => mergeByKey(summary?.recent_decisions, rlDecisions, 'decision_id'),
+    () => mergeByKey(rlDecisions, summary?.recent_decisions, 'decision_id').filter(e=>!summary?.window || Date.parse(e.timestamp)>=Date.parse(summary.window.start)),
     [rlDecisions, summary?.recent_decisions]
   );
   const incidents = useMemo(() => asArray(summary?.incidents), [summary?.incidents]);
@@ -679,7 +679,7 @@ export default function OverviewDash({ socket = {}, onNavigate }) {
     connecting: 'CONNECTING',
   }[connectionState] || 'CONNECTING';
   const connectionClass = connectionState === 'live' ? '' : connectionState === 'disconnected' ? ' disconnected' : ' reconnecting';
-  const threatLevel = String(dashStats?.threat_level || 'medium').toLowerCase();
+  const threatLevel = String(dashStats?.threat_level || 'unknown').toLowerCase();
 
   const handleLiveItem = useCallback((item) => {
     if (item.kind === 'DET' && item.event) {

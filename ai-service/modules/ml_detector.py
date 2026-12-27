@@ -6,15 +6,13 @@ Uses ensemble voting for final prediction.
 """
 
 import numpy as np
-import pickle
-import os
 from sklearn.ensemble import RandomForestClassifier, VotingClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.svm import SVC
 from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import train_test_split
-from sklearn.metrics import classification_report, accuracy_score
+from sklearn.metrics import classification_report, accuracy_score, confusion_matrix
 from typing import Dict, Any, List, Optional, Tuple
 import logging
 
@@ -80,7 +78,7 @@ class MLDetector:
         # Individual classifiers
         self.lr = LogisticRegression(max_iter=1000, random_state=42, C=1.0)
         self.dt = DecisionTreeClassifier(max_depth=10, random_state=42)
-        self.rf = RandomForestClassifier(n_estimators=100, max_depth=12, random_state=42, n_jobs=-1)
+        self.rf = RandomForestClassifier(n_estimators=100, max_depth=12, random_state=42, n_jobs=1)
         self.svm = SVC(kernel="rbf", probability=True, random_state=42, C=1.0, gamma="scale")
 
         # Ensemble voting classifier
@@ -95,7 +93,6 @@ class MLDetector:
             weights=[1, 1, 2, 1]  # Weight RF higher
         )
 
-        self.model_path = "/tmp/cyber_ml_models.pkl"
 
     @staticmethod
     def _safe_float(value: Any, default: float = 0.0) -> float:
@@ -176,7 +173,7 @@ class MLDetector:
         }
 
     def _vector_from_feature_payload(self, features: Dict[str, Any]) -> List[float]:
-        feature_payload = self.build_feature_payload(features)
+        feature_payload = features if all(k in features for k in FEATURE_NAMES) else self.build_feature_payload(features)
         return [self._safe_float(feature_payload.get(name), 0.0) for name in FEATURE_NAMES]
 
     def _runtime_label(self, event: Dict[str, Any]) -> int:
@@ -379,21 +376,27 @@ class MLDetector:
             np.array(y_multi)
         )
 
+    def fit_live(self, observations, labels):
+        """Fit a separate instance of the same voting ensemble for socket telemetry."""
+        from sklearn.pipeline import Pipeline
+        from sklearn.base import clone
+        if set(np.unique(labels)) != {0, 1} or not np.isfinite(observations).all():
+            raise ValueError("Finite live features and both labels required")
+        model = Pipeline([("scale", clone(self.scaler)), ("vote", clone(self.ensemble))])
+        return model.fit(observations, labels)
+
     def train(self, runtime_events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         """Train all ML models on synthetic data."""
         logger.info("Training ML detection models...")
         X, y_binary, y_multi = self._generate_training_data(6000)
-        runtime_X, runtime_y = self._prepare_runtime_training_data(runtime_events)
-        runtime_samples = int(len(runtime_y))
-        if runtime_samples:
-            X = np.vstack([X, runtime_X])
-            y_binary = np.concatenate([y_binary, runtime_y])
-
-        # Scale features
-        X_scaled = self.scaler.fit_transform(X)
+        # Runtime predictions are not independent ground truth.
+        runtime_samples = 0
         X_train, X_test, y_train, y_test = train_test_split(
-            X_scaled, y_binary, test_size=0.2, random_state=42, stratify=y_binary
+            X, y_binary, test_size=0.2, random_state=42, stratify=y_binary
         )
+        self.medians = dict(zip(FEATURE_NAMES, np.median(X_train, axis=0).tolist()))
+        X_train = self.scaler.fit_transform(X_train)
+        X_test = self.scaler.transform(X_test)
 
         # Train ensemble
         self.ensemble.fit(X_train, y_train)
@@ -410,6 +413,9 @@ class MLDetector:
 
         self.performance_metrics = {
             "ensemble_accuracy": round(acc, 4),
+            "dataset": "synthetic generator, seed 42, stratified 80/20",
+            "confusion_matrix": confusion_matrix(y_test, y_pred, labels=[0, 1]).tolist(),
+            "false_positives": int(((y_test == 0) & (y_pred == 1)).sum()),
             "precision": round(report["1"]["precision"], 4),
             "recall": round(report["1"]["recall"], 4),
             "f1_score": round(report["1"]["f1-score"], 4),
@@ -422,13 +428,6 @@ class MLDetector:
 
         self.is_trained = True
         logger.info(f"✅ ML models trained. Accuracy: {acc:.4f}")
-
-        # Save model
-        try:
-            with open(self.model_path, "wb") as f:
-                pickle.dump({"ensemble": self.ensemble, "scaler": self.scaler}, f)
-        except Exception as e:
-            logger.warning(f"Could not save model: {e}")
 
         return {"status": "trained", "metrics": self.performance_metrics}
 
@@ -444,8 +443,6 @@ class MLDetector:
         feature_payload = self.build_feature_payload(features)
         X = np.array([self._vector_from_feature_payload(feature_payload)], dtype=np.float32)
 
-        feature_vector = X.tolist()[0]
-        print(f"[DEBUG - ML] Features passed to model: {feature_vector}")
         X_scaled = self.scaler.transform(X)
         prediction = self.ensemble.predict(X_scaled)[0]
         probabilities = self.ensemble.predict_proba(X_scaled)[0]

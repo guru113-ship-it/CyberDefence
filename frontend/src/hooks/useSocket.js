@@ -1,125 +1,59 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { io } from 'socket.io-client';
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:4000';
-const MAX_EVENTS = 200;
-const MAX_LOGS   = 300;
-const MAX_ALERTS = 100;
+export function mergeRows(previous, incoming, key, limit) {
+  const map = new Map(previous.map(item => [item[key], item]));
+  for (const item of incoming.filter(Boolean)) {
+    const old = map.get(item[key]);
+    if (old && (old.updated_at || '') > (item.updated_at || '')) continue;
+    map.set(item[key], item);
+  }
+  return [...map.values()].sort((a,b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)).slice(0,limit);
+}
 
 export function useSocket() {
-  const socketRef = useRef(null);
-  const [connected, setConnected] = useState(false);
-  const [connectionState, setConnectionState] = useState('connecting');
-  const [networkEvents, setNetworkEvents] = useState([]);
-  const [logs,          setLogs]          = useState([]);
-  const [alerts,        setAlerts]        = useState([]);
-  const [rlDecisions,   setRlDecisions]   = useState([]);
-  const [redTeamEvents, setRedTeamEvents] = useState([]);
-  const [honeypotEvents,setHoneypotEvents]= useState([]);
-  const [dashStats,     setDashStats]     = useState(null);
-  const [eventSequence, setEventSequence] = useState(0);
-  const [lastEventAt,   setLastEventAt]   = useState(null);
-
-  const seenRef = useRef({
-    events: new Set(),
-    logs: new Set(),
-    alerts: new Set(),
-    decisions: new Set(),
-  });
-
-  const pushUnique = useCallback((setter, seen, key, item, max) => {
-    if (!item) return false;
-    const stableKey = key || JSON.stringify(item);
-    if (seen.has(stableKey)) return false;
-    seen.add(stableKey);
-    if (seen.size > 3000) seen.clear();
-    setter(prev => [item, ...prev].slice(0, max));
-    return true;
-  }, []);
-
-  const pushCapped = useCallback((setter, item, max) => {
-    if (!item) return;
-    setter(prev => [item, ...prev].slice(0, max));
-  }, []);
-
-  const ingestNetworkEvent = useCallback((ev) => {
-    if (!ev) return;
-    const key = ev.event_id || `${ev.timestamp}|${ev.src_ip}|${ev.dst_ip}|${ev.attack_type}|${ev.severity}`;
-    if (pushUnique(setNetworkEvents, seenRef.current.events, key, ev, MAX_EVENTS)) {
-      setEventSequence(sequence => sequence + 1);
-      setLastEventAt(ev.timestamp || new Date().toISOString());
-    }
-  }, [pushUnique]);
-
-  const ingestLog = useCallback((ev) => {
-    pushUnique(setLogs, seenRef.current.logs, ev?.log_id, ev, MAX_LOGS);
-  }, [pushUnique]);
-
-  const ingestAlert = useCallback((ev) => {
-    pushUnique(setAlerts, seenRef.current.alerts, ev?.alert_id, ev, MAX_ALERTS);
-  }, [pushUnique]);
-
-  const ingestDecision = useCallback((ev) => {
-    pushUnique(setRlDecisions, seenRef.current.decisions, ev?.decision_id, ev, 50);
-  }, [pushUnique]);
-
-  const connect = useCallback(() => {
-    if (socketRef.current?.connected) return;
-
-    const socket = io(BACKEND_URL, {
-      transports: ['websocket', 'polling'],
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 2000,
-    });
-
-    socket.on('connect', () => {
-      setConnected(true);
-      setConnectionState('live');
-    });
-    socket.on('disconnect', () => {
-      setConnected(false);
-      setConnectionState('reconnecting');
-    });
-    socket.on('connect_error', () => {
-      setConnected(false);
-      setConnectionState('reconnecting');
-    });
-    socket.io.on('reconnect_attempt', () => setConnectionState('reconnecting'));
-    socket.io.on('reconnect_failed', () => {
-      setConnected(false);
-      setConnectionState('disconnected');
-    });
-
-    socket.on('network_event', ingestNetworkEvent);
-    socket.on('attack', (payload) => {
-      if (payload?.event) ingestNetworkEvent(payload.event);
-      if (payload?.log) ingestLog(payload.log);
-      if (payload?.alert) ingestAlert(payload.alert);
-      if (payload?.decision) ingestDecision(payload.decision);
-      if (payload?.stats) setDashStats(payload.stats);
-    });
-
-    socket.on('log_entry',       ingestLog);
-    socket.on('attack_alert',    ingestAlert);
-    socket.on('rl_decision',     ingestDecision);
-    socket.on('red_team_attack', (ev) => pushCapped(setRedTeamEvents, ev, 30));
-    socket.on('honeypot_capture',(ev) => pushCapped(setHoneypotEvents,ev, 30));
-    socket.on('dashboard_stats', (ev) => setDashStats(ev));
-
-    socketRef.current = socket;
-  }, [ingestAlert, ingestDecision, ingestLog, ingestNetworkEvent, pushCapped]);
-
+  const [connectionState, setState] = useState('connecting');
+  const [networkEvents, events] = useState([]);
+  const [logs, setLogs] = useState([]);
+  const [alerts, setAlerts] = useState([]);
+  const [rlDecisions, decisions] = useState([]);
+  const [eventSequence, sequence] = useState(0);
+  const [historyError, setError] = useState(false);
   useEffect(() => {
-    connect();
-    return () => { socketRef.current?.disconnect(); };
-  }, [connect]);
-
-  const emit = useCallback((event, data) => socketRef.current?.emit(event, data), []);
-
-  return {
-    connected, connectionState, emit,
-    networkEvents, logs, alerts, rlDecisions,
-    redTeamEvents, honeypotEvents, dashStats,
-    eventSequence, lastEventAt,
-  };
+    let active = true;
+    const socket = io({transports:['websocket','polling']});
+    function ingest(batch) {
+      if (!active) return;
+      const add = (set,field,key,cap) => set(prev => mergeRows(prev,batch.map(x=>x[field]),key,cap));
+      add(events,'event','event_id',300);
+      add(setLogs,'log','log_id',300);
+      add(setAlerts,'alert','alert_id',100);
+      add(decisions,'decision','decision_id',50);
+      sequence(n => n+1);
+    }
+    async function reconcile() {
+      if (typeof fetch !== 'function') return;
+      try {
+        const response = await fetch('/api/history',{cache:'no-store'});
+        if (!response.ok) throw Error();
+        ingest((await response.json()).items);
+        if (active) setError(false);
+      } catch { if (active) setError(true); }
+    }
+    socket.on('connect', () => { setState('live'); reconcile(); });
+    socket.on('disconnect', () => setState('reconnecting'));
+    socket.on('connect_error', () => setState('reconnecting'));
+    socket.on('reconcile', reconcile);
+    socket.on('runtime_event', data => ingest([data]));
+    // Compatibility with a relay that still fans out a batch.
+    socket.on('attack', data => ingest([data]));
+    for (const [name,field] of Object.entries({network_event:'event',log_entry:'log',attack_alert:'alert',rl_decision:'decision'}))
+      socket.on(name, value => ingest([{[field]:value}]));
+    reconcile();
+    const timer = setInterval(reconcile, 30000);
+    return () => { active=false; clearInterval(timer); socket.disconnect(); };
+  }, []);
+  return {networkEvents, logs, alerts, rlDecisions, eventSequence, connectionState, historyError,
+    connected:connectionState==='live', lastEventAt:networkEvents[0]?.timestamp,
+    redTeamEvents:[], honeypotEvents:[]};
 }

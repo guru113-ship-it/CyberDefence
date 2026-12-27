@@ -20,7 +20,7 @@ WINDOW_OPTIONS: Dict[str, Dict[str, Any]] = {
 DEFAULT_RANGE = "24h"
 SEVERITY_ORDER = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 CONFIRMED_BLOCK_ACTIONS = {"BLOCK_IP", "ISOLATE_NODE"}
-HEALED_STATES = {"system healed", "healed"}
+HEALED_STATES = {"system healed", "healed", "resolved"}
 UNHEALTHY_NODE_STATES = {"active_attack", "isolated", "blocked"}
 ATTACKER_TYPES = {"attacker", "threat_actor", "red_team"}
 EXTERNAL_ZONES = {"internet", "external", "transit"}
@@ -87,8 +87,8 @@ def parse_timestamp(value: Any) -> Optional[datetime]:
 
 def event_timestamp(document: Dict[str, Any]) -> Optional[datetime]:
     return parse_timestamp(
-        document.get("timestamp")
-        or document.get("observed_at")
+        document.get("observed_at")
+        or document.get("timestamp")
         or document.get("stored_at")
     )
 
@@ -131,6 +131,8 @@ def _containment_payload(document: Dict[str, Any]) -> Dict[str, Any]:
 
 def is_confirmed_block(document: Dict[str, Any]) -> bool:
     """A block only counts when a containment command was actually applied."""
+    if document.get("outcome") == "demo_proposal":
+        return False
     containment = _containment_payload(document)
     return bool(
         containment["managed"]
@@ -145,10 +147,14 @@ def is_attack_event(document: Dict[str, Any]) -> bool:
     detection = _dict(document.get("detection"))
     if "is_attack" in detection:
         return _as_bool(detection.get("is_attack"))
-    return _text(document.get("traffic_profile")).lower() == "malicious"
+    if document.get("traffic_profile"):
+        return _text(document["traffic_profile"]).lower() == "malicious"
+    return _text(document.get("attack_type")).lower() not in {"", "benign", "normal", "benign_traffic"}
 
 
 def is_simulated_event(document: Dict[str, Any]) -> bool:
+    if document.get("provenance"):
+        return document.get("provenance") == "synthetic"
     return bool(
         document.get("campaign_id")
         or _text(document.get("event_kind")).lower() == "simulation_trigger"
@@ -193,11 +199,11 @@ def _event_facts(document: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     alert = None
     if attack:
         alert = {
-            "alert_id": f"derived-{event_id or timestamp_iso}",
+            "alert_id": event_id or timestamp_iso,
             "timestamp": timestamp_iso,
             "title": f"{attack_type.replace('_', ' ').upper()} DETECTED",
             "severity": severity,
-            "status": "blocked" if confirmed_block else "active",
+            "status": "resolved" if system_state.lower() in HEALED_STATES else "blocked" if confirmed_block else "active",
             "action_taken": action.upper(),
             "src_ip": src_ip,
             "dst_ip": dst_ip,
@@ -428,6 +434,13 @@ def _format_count(value: int) -> str:
 def _serialise_event(fact: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "event_id": fact["id"],
+        "runtime_event_id": fact["id"],
+        "src_port": fact["raw"].get("src_port"),
+        "dst_port": fact["raw"].get("dst_port"),
+        "protocol": fact["raw"].get("protocol"),
+        "provenance": fact["raw"].get("provenance", "legacy"),
+        "outcome": fact["raw"].get("outcome", "unknown"),
+        "observed_at": fact["timestamp_iso"],
         "timestamp": fact["timestamp_iso"],
         "src_ip": fact.get("src_ip") or "",
         "dst_ip": fact.get("dst_ip") or "",
@@ -673,7 +686,8 @@ def build_overview_summary(
     ][:recent_alert_limit]
     recent_decisions = [
         {
-            "decision_id": f"decision-{fact['id']}",
+            "simulated": fact["is_simulated"],
+            "decision_id": fact["id"],
             "timestamp": fact["timestamp_iso"],
             "event_id": fact["id"],
             "action": fact.get("action") or "monitor",

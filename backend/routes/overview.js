@@ -36,7 +36,7 @@ async function fetchOverviewSummary({
   try {
     const response = await fetchImpl(upstreamUrl.toString(), {
       method: "GET",
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", Authorization: "Bearer " + process.env.VIEWER_KEY },
       signal: controller.signal,
     });
     const rawText = await response.text();

@@ -7,11 +7,11 @@ const THREAT_CONFIG = {
   critical: { color: '#ef4444', label: 'CRITICAL', glow: 'rgba(239,68,68,0.6)' },
 };
 
-export default function Header({ connected, threatLevel, stats }) {
+export default function Header({ connected, threatLevel, stats, onLogout }) {
   const [time, setTime] = useState(new Date());
   useEffect(() => { const t = setInterval(() => setTime(new Date()), 1000); return () => clearInterval(t); }, []);
 
-  const threat = THREAT_CONFIG[threatLevel] || THREAT_CONFIG.medium;
+  const threat = THREAT_CONFIG[threatLevel] || {color:'#7dd3fc',label:'—'};
   const fmt = (n) => n?.toLocaleString() ?? '—';
 
   return (
@@ -35,16 +35,16 @@ export default function Header({ connected, threatLevel, stats }) {
         </div>
         <div>
           <div style={{ fontFamily: 'Orbitron, sans-serif', fontSize: 14, fontWeight: 900, color: '#00f5ff', letterSpacing: '0.15em', lineHeight: 1 }}>AXIOM DEFENSE</div>
-          <div style={{ fontFamily: "'Share Tech Mono', monospace", fontSize: 9, color: '#38bdf8', letterSpacing: '0.2em', marginTop: 2 }}>AUTONOMOUS AI CYBER OPERATIONS</div>
+          <div style={{ fontFamily: "'Share Tech Mono', monospace", fontSize: 9, color: '#38bdf8', letterSpacing: '0.2em', marginTop: 2 }}>DEMO · PROPOSALS ONLY</div>
         </div>
       </div>
 
       <div className="header-stats" style={{ display: 'flex', gap: 32 }}>
         {[
-          { label: 'EVENTS TODAY', value: fmt(stats?.total_events), color: '#06b6d4' },
-          { label: 'BLOCKED', value: fmt(stats?.attacks_blocked), color: '#ef4444' },
-          { label: 'ACTIVE THREATS', value: stats?.active_threats ?? '—', color: '#f59e0b' },
-          { label: 'NET HEALTH', value: stats ? `${(stats.network_health * 100).toFixed(0)}%` : '—', color: '#10b981' },
+          { label: 'EVENTS · 24H', value: fmt(stats?.total_events), color: '#06b6d4' },
+          { label: 'BLOCKED · 24H', value: fmt(stats?.attacks_blocked), color: '#ef4444' },
+          { label: 'INCIDENTS · 24H', value: stats?.active_threats ?? '—', color: '#f59e0b' },
+          { label: 'HEALTH NOW', value: stats?.network_health != null ? `${(stats.network_health * 100).toFixed(0)}%` : '—', color: '#10b981' },
         ].map(({ label, value, color }) => (
           <div key={label} style={{ textAlign: 'center' }}>
             <div style={{ fontFamily: 'Orbitron', fontSize: 18, fontWeight: 700, color, lineHeight: 1, filter: `drop-shadow(0 0 4px ${color})` }}>{value}</div>
@@ -53,6 +53,7 @@ export default function Header({ connected, threatLevel, stats }) {
         ))}
       </div>
 
+      <button className="overview-link-btn" onClick={onLogout}>SIGN OUT</button>
       <div className="header-right" style={{ display: 'flex', alignItems: 'center', gap: 20 }}>
         <div style={{
           padding: '4px 14px', border: `1px solid ${threat.color}`,
@@ -65,8 +66,8 @@ export default function Header({ connected, threatLevel, stats }) {
         </div>
 
         <div className="header-clock" style={{ fontFamily: "'Share Tech Mono'", fontSize: 13, color: '#38bdf8', textAlign: 'right' }}>
-          <div style={{ fontSize: 18, color: '#06b6d4', lineHeight: 1 }}>{time.toLocaleTimeString('en-US', { hour12: false })}</div>
-          <div style={{ fontSize: 10, marginTop: 1 }}>{time.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }).toUpperCase()} UTC</div>
+          <div style={{ fontSize: 18, color: '#06b6d4', lineHeight: 1 }}>{time.toLocaleTimeString('en-US', { hour12: false, timeZone:'UTC' })}</div>
+          <div style={{ fontSize: 10, marginTop: 1 }}>{time.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric', timeZone:'UTC' }).toUpperCase()} UTC</div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

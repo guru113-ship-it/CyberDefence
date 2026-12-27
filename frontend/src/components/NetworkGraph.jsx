@@ -18,7 +18,7 @@ import {
   mergeEvents,
 } from '../utils/overview';
 
-const AI_SERVICE_URL = process.env.REACT_APP_AI_URL || 'http://localhost:8000';
+const AI_SERVICE_URL = '/ai';
 const SCENE_BACKGROUND = '#020617';
 const DEFAULT_EDGE_COLOR = '#67e8f9';
 const ACTIVE_EDGE_COLOR = '#ff355e';
@@ -949,7 +949,7 @@ export default function NetworkGraph({
                 SIMULATED / FORECAST PATH
               </span>
               <span style={{ fontFamily: "'Share Tech Mono'", fontSize: 9, color: '#fcd34d' }}>
-                {Math.round(forecastProbability * 100)}% lateral probability
+                {summary?.forecast_path ? Math.round(forecastProbability * 100)+'% heuristic score' : 'No forecast available'}
               </span>
             </div>
             <div style={{ fontFamily: "'Share Tech Mono'", fontSize: 10, color: '#e2e8f0', lineHeight: 1.5 }}>
@@ -992,7 +992,7 @@ export default function NetworkGraph({
               nodeThreeObject={buildNodeObject}
               nodeThreeObjectExtend={false}
               nodeLabel={(node) =>
-                `${node.label}\nID: ${node.id}\nType: ${node.type}\nZone: ${node.zone}\nStatus: ${nodeStatusLabel(node.status)}\nHealth: ${Math.round(numberOr(node.health) * 100)}%\nRisk Weight: ${formatRisk(node.risk_weight)}\nForecast Probability: ${Math.round(numberOr(node.forecast_probability) * 100)}%\nInbound: ${node.inbound_events || 0}`
+                `${node.label}\nID: ${node.id}\nType: ${node.type}\nZone: ${node.zone}\nStatus: ${nodeStatusLabel(node.status)}\nHealth: ${Math.round(numberOr(node.health) * 100)}%\nRisk Weight: ${formatRisk(node.risk_weight)}\nForecast score: ${Math.round(numberOr(node.forecast_probability) * 100)}%\nInbound: ${node.inbound_events || 0}`
               }
               nodePositionUpdate={(object, coords, node) => {
                 if (String(node.zone || '').toLowerCase() === 'discovered') return false;

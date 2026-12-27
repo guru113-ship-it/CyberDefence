@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import ipaddress
+import math
+import os
 import json
 import logging
 import threading
@@ -12,19 +15,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from pymongo import MongoClient
-from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 
 from containment import ContainmentManager
+from modules.access import authorize
+from modules.demo_state import Checkpoint
 from modules.ml_detector import MLDetector
 from modules.overview_metrics import (
     build_overview_summary,
+    is_attack_event,
+    is_simulated_event,
     build_topology_health,
     resolve_window,
     serialise_session,
@@ -39,21 +45,22 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 logger = logging.getLogger("axiom.ai_service")
+logging.getLogger("pymongo").setLevel(logging.WARNING)
 
 BASE_DIR = Path(__file__).resolve().parent
-TOPOLOGY_STORE_PATH = BASE_DIR / "runtime_topology.json"
+load_dotenv(BASE_DIR.parent / ".demo.env")
+STATE_DIR = Path(os.getenv("STATE_DIR", BASE_DIR / ".demo-state"))
+TOPOLOGY_STORE_PATH = STATE_DIR / "runtime_topology.json"
+checkpoint = Checkpoint(STATE_DIR)
+
 EVENT_BUFFER_SIZE = 600
 DEFAULT_PROTOCOL = "TCP"
-MONGO_URIS = [
-    "mongodb://mongodb:27017/cyberdefense",
-    "mongodb://localhost:27017/cyberdefense",
-    "mongodb://127.0.0.1:27017/cyberdefense",
-]
+MONGO_URI = os.getenv("MONGO_URI", "mongodb://127.0.0.1:27018/cyberdefense")
 
 EMPTY_TOPOLOGY = {
     "name": "ALMCE Live Digital Twin",
-    "description": "Live topology is created only from intercepted VM telemetry or operator-uploaded topology.",
-    "metadata": {"mode": "live-defense"},
+    "description": "Topology from observed flows, labelled fixtures and operator uploads.",
+    "metadata": {"mode": "demo"},
     "uploaded_at": None,
     "nodes": [],
     "edges": [],
@@ -288,102 +295,40 @@ class SimulationTriggerRequest(BaseModel):
 
 
 class MongoRuntimeStore:
-    def __init__(self, uris: List[str], db_name: str = "cyberdefense", collection_name: str = "runtime_events") -> None:
-        self.uris = uris
-        self.db_name = db_name
-        self.collection_name = collection_name
-        self._lock = threading.Lock()
-        self._client: Optional[MongoClient] = None
-        self._collection: Optional[Collection] = None
-        self._active_uri: Optional[str] = None
-        self._indexes_ready = False
+    """One configured database, no failover to a different local installation."""
+    def __init__(self, uri):
+        self.client = MongoClient(uri, connect=False, serverSelectionTimeoutMS=1000,
+                                  connectTimeoutMS=1000, socketTimeoutMS=3000)
+        self.collection = self.client.get_default_database("cyberdefense")["runtime_events"]
+        self.indexed = False
 
-    def _ensure_indexes(self, collection: Collection) -> None:
-        if self._indexes_ready:
-            return
+    def ensure_connected(self):
         try:
-            collection.create_index([("timestamp", -1)], name="overview_timestamp_desc")
-            collection.create_index([("campaign_id", 1)], name="overview_campaign")
-            collection.create_index([("src_ip", 1)], name="overview_src_ip")
-            collection.create_index([("dst_ip", 1)], name="overview_dst_ip")
-            collection.create_index([("system_state", 1)], name="overview_system_state")
-            self._indexes_ready = True
-        except Exception as exc:
-            logger.warning("Runtime event index creation skipped: %s", exc)
-
-    def ensure_connected(self) -> bool:
-        with self._lock:
-            if self._collection is not None:
-                try:
-                    self._client.admin.command("ping")
-                    return True
-                except Exception:
-                    self._client = None
-                    self._collection = None
-                    self._active_uri = None
-
-            last_error = None
-            for uri in self.uris:
-                try:
-                    client = MongoClient(uri, serverSelectionTimeoutMS=2500, connectTimeoutMS=2500)
-                    client.admin.command("ping")
-                    database = client.get_database(self.db_name)
-                    collection = database[self.collection_name]
-                    self._client = client
-                    self._collection = collection
-                    self._active_uri = uri
-                    self._ensure_indexes(collection)
-                    logger.info("Runtime store connected via %s", uri)
-                    return True
-                except Exception as exc:
-                    last_error = exc
-            if last_error:
-                logger.warning("Runtime store unavailable: %s", last_error)
+            self.client.admin.command("ping")
+            if not self.indexed:
+                self.collection.create_index("sensor_event_id", unique=True,
+                                             partialFilterExpression={"sensor_event_id": {"$type": "string"}})
+                self.collection.create_index("runtime_event_id")
+                self.collection.create_index("updated_at")
+                self.indexed = True
+            return True
+        except PyMongoError:
             return False
 
-    def insert_event(self, document: Dict[str, Any]) -> str:
-        if not self.ensure_connected() or self._collection is None:
-            raise RuntimeError("Mongo runtime store unavailable")
-        try:
-            result = self._collection.insert_one(document)
-            return str(result.inserted_id)
-        except PyMongoError as exc:
-            raise RuntimeError(f"Mongo insert failed: {exc}") from exc
+    def insert_event(self, document):
+        return str(self.collection.insert_one(document).inserted_id)
 
-    def fetch_recent_events(self, limit: int = 200) -> List[Dict[str, Any]]:
-        if not self.ensure_connected() or self._collection is None:
-            return []
+    def fetch_recent_events(self, limit=200):
         try:
-            docs = list(self._collection.find().sort("_id", -1).limit(limit))
+            docs = list(self.collection.find({}).sort("_id", -1).limit(limit))
             for doc in docs:
                 doc["_id"] = str(doc["_id"])
             return docs
         except PyMongoError:
             return []
 
-    def update_event(self, runtime_event_id: str, updates: Dict[str, Any]) -> None:
-        if not runtime_event_id:
-            return
-        if not self.ensure_connected() or self._collection is None:
-            raise RuntimeError("Mongo runtime store unavailable for update")
-        try:
-            self._collection.update_one({"runtime_event_id": runtime_event_id}, {"$set": updates})
-        except PyMongoError as exc:
-            raise RuntimeError(f"Mongo update failed: {exc}") from exc
-
-    @property
-    def active_uri(self) -> Optional[str]:
-        return self._active_uri
-
-
-def _log_validation_errors(errors: Any, body: Any) -> None:
-    for error in errors:
-        location = ".".join(str(part) for part in error.get("loc", ()))
-        message = error.get("msg", "validation failed")
-        error_type = error.get("type", "validation_error")
-        logger.warning("Validation failure at %s: %s (%s)", location, message, error_type)
-    if body is not None:
-        logger.warning("Rejected payload: %s", body)
+    def lookup(self, event_id):
+        return self.collection.find_one({"sensor_event_id": event_id}, {"_id": 0})
 
 
 def infer_stage(payload: Dict[str, Any]) -> str:
@@ -602,9 +547,12 @@ def normalize_topology(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def load_runtime_topology() -> Dict[str, Any]:
-    if TOPOLOGY_STORE_PATH.exists():
+    path = TOPOLOGY_STORE_PATH if TOPOLOGY_STORE_PATH.exists() else BASE_DIR / "runtime_topology.json"
+    if path.exists():
         try:
-            payload = json.loads(TOPOLOGY_STORE_PATH.read_text(encoding="utf-8"))
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if payload.get("nodes") and not payload.get("edges"):
+                return payload
             return normalize_topology(payload)
         except Exception as exc:
             logger.warning("Failed to load persisted topology: %s", exc)
@@ -612,17 +560,14 @@ def load_runtime_topology() -> Dict[str, Any]:
 
 
 def save_runtime_topology(topology: Dict[str, Any]) -> None:
-    TOPOLOGY_STORE_PATH.write_text(json.dumps(topology, indent=2), encoding="utf-8")
+    TOPOLOGY_STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = TOPOLOGY_STORE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(topology, indent=2), encoding="utf-8")
+    tmp.replace(TOPOLOGY_STORE_PATH)
 
 
 app = FastAPI(title="ALMCE Axiom Defense AI Service", version="3.0.0")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app.middleware("http")(authorize)
 
 topology_lock = threading.RLock()
 current_topology: Dict[str, Any] = load_runtime_topology()
@@ -630,7 +575,7 @@ event_lock = threading.RLock()
 recent_runtime_events: Deque[Dict[str, Any]] = deque(maxlen=EVENT_BUFFER_SIZE)
 recent_heal_events: Deque[Dict[str, Any]] = deque(maxlen=120)
 
-runtime_store = MongoRuntimeStore(MONGO_URIS)
+runtime_store = MongoRuntimeStore(MONGO_URI)
 rl_agent = TopologyAwareRLAgent()
 ml_detector = MLDetector()
 risk_scorer = RiskScorer()
@@ -668,6 +613,14 @@ def merge_discovered_flow(topology: Dict[str, Any], payload: Dict[str, Any]) -> 
     edges = topology.setdefault("edges", [])
     index = {str(node.get("id")): node for node in nodes}
     changed = False
+
+    if src_ip == dst_ip:
+        if src_ip in index:
+            return False
+        nodes.append({"id": src_ip, "label": f"Local TCP · {src_ip}", "zone": "internal",
+                      "type": "workstation", "role": "workstation", "criticality": 0.5,
+                      "health": 1.0, "status": "monitored", "auto_discovered": True})
+        return True
 
     if src_ip not in index:
         nodes.append(
@@ -886,7 +839,7 @@ def build_runtime_document(
 
     return {
         "runtime_event_id": event["runtime_event_id"],
-        "event_kind": "simulation_trigger",
+        "event_kind": "telemetry",
         "timestamp": utcnow_iso(),
         "stored_at": utcnow_iso(),
         "observed_at": event["observed_at"],
@@ -976,19 +929,18 @@ def process_runtime_payload(payload: Dict[str, Any], topology: Dict[str, Any]) -
     event = build_runtime_event_from_payload(enriched_payload, topology)
 
     if detection["is_attack"]:
-        containment_manager.observe_threat(event["src_ip"], event["dst_ip"], event["attack_type"])
         decision_result = rl_agent.evaluate_transition(event, topology)
-        containment_result = apply_containment(event, decision_result["action"])
     else:
         decision_result = build_allow_decision_payload(detection, risk)
-        containment_result = {
-            "managed": False,
-            "action": decision_result["action"],
-            "status": "monitoring",
-            "detail": "Telemetry classified as benign by the sklearn ensemble.",
-        }
+    containment_result = {
+        "managed": False, "action": decision_result["action"], "status": "proposed",
+        "command_applied": False, "detail": "Demo only. No enforcement.",
+    }
 
     runtime_document = build_runtime_document(event, topology, decision_result, containment_result)
+    if not detection["is_attack"]:
+        runtime_document.update(stage="observed", stage_name="Observed traffic")
+        runtime_document["event"]["stage"] = "observed"
     runtime_document["is_attack"] = bool(detection["is_attack"])
     runtime_document["is_threat"] = bool(detection["is_attack"])
     runtime_document["traffic_profile"] = payload.get("traffic_profile") or ("malicious" if detection["is_attack"] else "benign")
@@ -1018,56 +970,7 @@ def process_runtime_payload(payload: Dict[str, Any], topology: Dict[str, Any]) -
     return event, detection, risk, decision_result, runtime_document
 
 
-def apply_containment(event: Dict[str, Any], chosen_action: str) -> Dict[str, Any]:
-    containment_action = "BLOCK_IP" if chosen_action == "THROTTLE" else chosen_action
-    if containment_action not in {"BLOCK_IP", "ISOLATE_NODE"}:
-        return {
-            "managed": False,
-            "action": chosen_action,
-            "status": "monitoring",
-            "detail": "Policy selected monitoring only.",
-        }
-
-    return containment_manager.execute_containment(
-        action=containment_action,
-        source_ip=event["src_ip"],
-        target_ip=event["dst_ip"],
-        target_os=event["target_os"],
-        metadata={
-            "runtime_event_id": event["runtime_event_id"],
-            "attack_type": event["attack_type"],
-            "campaign_id": event["campaign_id"],
-            "stage": event["stage"],
-        },
-    )
-
-
-def mark_healed(payload: Dict[str, Any]) -> None:
-    heal_record = {
-        "runtime_event_id": payload.get("metadata", {}).get("runtime_event_id"),
-        "node_id": payload.get("target_ip"),
-        "source_ip": payload.get("source_ip"),
-        "healed_at": payload.get("healed_at") or utcnow_iso(),
-        "action": payload.get("action"),
-    }
-    recent_heal_events.appendleft(heal_record)
-
-    runtime_event_id = heal_record["runtime_event_id"]
-    if runtime_event_id:
-        updates = {
-            "system_state": "System Healed",
-            "healed_at": heal_record["healed_at"],
-            "containment": payload,
-            "status": "healed",
-        }
-        update_cached_runtime_event(runtime_event_id, updates)
-        try:
-            runtime_store.update_event(runtime_event_id, updates)
-        except Exception as exc:
-            print(f"[SELF-HEALING] Failed to persist heal state: {exc}")
-
-
-containment_manager = ContainmentManager(cooldown_seconds=30, heal_callback=mark_healed)
+containment_manager = ContainmentManager()
 
 
 def parse_iso_timestamp(value: Optional[str]) -> Optional[datetime]:
@@ -1130,9 +1033,11 @@ def build_forecast_path_payload(
     best_edges: List[str] = []
     best_score = float("-inf")
 
+    # Bound search on dense uploaded topologies. This overlay is an estimate.
+    budget = 10000
     for start in starts:
         queue: Deque[Tuple[str, List[str], List[str], float]] = deque([(start, [start], [], safe_float(node_index.get(start, {}).get("risk_weight"), 5.0))])
-        while queue:
+        while queue and budget:
             current, path_nodes, path_edges, score = queue.popleft()
             if current in targets and len(path_nodes) > 1 and score > best_score:
                 best_path = path_nodes
@@ -1141,6 +1046,9 @@ def build_forecast_path_payload(
                 continue
 
             for neighbor, edge in adjacency.get(current, []):
+                if not budget:
+                    break
+                budget -= 1
                 if neighbor in path_nodes:
                     continue
                 neighbor_node = node_index.get(neighbor, {})
@@ -1191,7 +1099,7 @@ def build_network_graph_payload() -> Dict[str, Any]:
         src_ip = str(doc.get("src_ip") or "")
         dst_ip = str(doc.get("dst_ip") or "")
         severity = str(doc.get("severity") or "medium").lower()
-        status_timestamp = parse_iso_timestamp(doc.get("timestamp") or doc.get("observed_at"))
+        status_timestamp = parse_iso_timestamp(doc.get("observed_at") or doc.get("timestamp"))
         is_live_threat = False
         if status_timestamp is not None:
             is_live_threat = (now - status_timestamp).total_seconds() <= ACTIVE_THREAT_WINDOW_SECONDS
@@ -1200,14 +1108,16 @@ def build_network_graph_payload() -> Dict[str, Any]:
             node_telemetry[src_ip]["outbound"] += 1
         if dst_ip:
             node_telemetry[dst_ip]["inbound"] += 1
+            if doc.get("system_state") == "System Healed":
+                healed_nodes.add(str(doc.get("target_node_id") or dst_ip))
+            if not is_attack_event(doc) or src_ip == dst_ip or doc.get("system_state") in {"System Healed", "Resolved"}:
+                continue
             if severity_rank.get(severity, 0) > severity_rank.get(node_telemetry[dst_ip]["max_severity"], 0):
                 node_telemetry[dst_ip]["max_severity"] = severity
             node_telemetry[dst_ip]["latest_attack_weight"] = max(
                 safe_float(node_telemetry[dst_ip]["latest_attack_weight"], 0.0),
                 risk_weight_for_attack(doc.get("attack_type"), doc.get("stage")),
             )
-        if doc.get("system_state") == "System Healed":
-            healed_nodes.add(str(doc.get("target_node_id") or dst_ip))
 
         if (
             is_live_threat
@@ -1223,10 +1133,7 @@ def build_network_graph_payload() -> Dict[str, Any]:
                 "technique": doc.get("attack_type") or "anomalous_traffic",
                 "severity": severity,
                 "last_seen": status_timestamp.isoformat() if status_timestamp else doc.get("timestamp"),
-                "simulated": bool(
-                    doc.get("campaign_id")
-                    or str(doc.get("event_kind") or "").lower() == "simulation_trigger"
-                ),
+                "simulated": is_simulated_event(doc),
             }
 
     graph_nodes = []
@@ -1234,15 +1141,15 @@ def build_network_graph_payload() -> Dict[str, Any]:
         node_id = str(node["id"])
         telemetry = node_telemetry[node_id]
         max_severity = telemetry["max_severity"]
-        health_impact = SEVERITY_TO_IMPACT.get(max_severity, 0.0)
+        health_impact = SEVERITY_TO_IMPACT.get(max_severity, 0.0) if node_id in live_targets else 0.0
         base_health = float(node.get("health", 0.95))
         status = "healthy"
         if node_id in isolated_targets:
             status = "isolated"
-        elif node_id in healed_nodes:
-            status = "healed"
         elif node_id in live_targets:
             status = "active_attack"
+        elif node_id in healed_nodes:
+            status = "healed"
         elif node_id in blocked_sources:
             status = "blocked"
 
@@ -1260,7 +1167,7 @@ def build_network_graph_payload() -> Dict[str, Any]:
                 "health": round(max(0.08, base_health - health_impact), 4),
                 "inbound_events": telemetry["inbound"],
                 "outbound_events": telemetry["outbound"],
-                "last_attack_severity": max_severity if telemetry["inbound"] else None,
+                "last_attack_severity": max_severity if node_id in live_targets else None,
                 "risk_weight": risk_weight,
                 "forecast_probability": forecast_probability,
             }
@@ -1368,6 +1275,7 @@ def build_lateral_graph_payload() -> Dict[str, Any]:
 def build_trust_scores_payload() -> Dict[str, Any]:
     topology = get_current_topology()
     docs = recent_runtime_documents(limit=120)
+    docs = [doc for doc in docs if is_attack_event(doc)]
     violations_by_node = Counter(str(doc.get("dst_ip")) for doc in docs if doc.get("dst_ip"))
     outbound_by_node = Counter(str(doc.get("src_ip")) for doc in docs if doc.get("src_ip"))
     users = []
@@ -1392,11 +1300,11 @@ def build_trust_scores_payload() -> Dict[str, Any]:
                 "trust_score": round(trust_score, 4),
                 "risk_level": risk_level,
                 "violations": violations,
-                "last_seen": utcnow_iso(),
+                "last_seen": next((d.get("observed_at") or d.get("timestamp") for d in docs if node_id in (d.get("src_ip"), d.get("dst_ip"))), None),
                 "events": [
-                    {"action": f"{violations} policy violations observed", "ts": utcnow_iso()},
-                    {"action": "Continuous verification active", "ts": utcnow_iso()},
-                ],
+                    {"action": str(d.get("attack_type", "Detection")), "ts": d.get("observed_at") or d.get("timestamp")}
+                    for d in docs if d.get("dst_ip") == node_id
+                ][:3],
             }
         )
 
@@ -1406,20 +1314,17 @@ def build_trust_scores_payload() -> Dict[str, Any]:
 
 def build_model_metrics_payload() -> Dict[str, Any]:
     if not ml_detector.is_trained:
-        ml_detector.train(runtime_events=recent_runtime_documents(limit=250))
-    metrics = ml_detector.get_performance_metrics()
-    stats = rl_agent.stats()
-    rl_confidence = min(0.985, 0.8 + min(stats["total_updates"], 500) / 2500.0)
-    return {
-        **metrics,
-        "rl_policy_confidence": round(rl_confidence, 4),
-        "rl_total_updates": stats["total_updates"],
-    }
+        ml_detector.train()
+        checkpoint.save(ml_detector, rl_agent)
+    return {**ml_detector.get_performance_metrics(), "ready": ml_detector.is_trained,
+            "checkpoint": checkpoint.status, "rl_total_updates": rl_agent.total_updates}
 
 
 def build_overview_payload(range_key: str = "24h") -> Dict[str, Any]:
     window = resolve_window(range_key)
     store_available = runtime_store.ensure_connected()
+    if not store_available:
+        raise HTTPException(503, "Event store unavailable")
     documents = recent_runtime_documents(limit=OVERVIEW_RECORD_LIMIT)
     graph = build_network_graph_payload()
     model_metrics = build_model_metrics_payload()
@@ -1433,7 +1338,7 @@ def build_overview_payload(range_key: str = "24h") -> Dict[str, Any]:
         range_key=window["key"],
         recent_event_limit=OVERVIEW_EVENT_LIMIT,
         sample_limit=OVERVIEW_RECORD_LIMIT,
-        runtime_store_available=store_available or bool(documents),
+        runtime_store_available=store_available,
     )
 
 
@@ -1442,14 +1347,14 @@ def build_honeypot_captures_payload() -> Dict[str, Any]:
     for doc in recent_runtime_documents(limit=120):
         target_service = str(doc.get("target_service") or "").lower()
         attack_type = str(doc.get("attack_type") or "").lower()
-        if attack_type not in {"brute_force", "credential_theft"} and "honeypot" not in target_service and "cowrie" not in target_service:
+        if not is_attack_event(doc) or ("honeypot" not in target_service and "cowrie" not in target_service):
             continue
         captures.append(
             {
                 "capture_id": doc.get("runtime_event_id"),
                 "timestamp": doc.get("timestamp"),
                 "attacker_ip": doc.get("src_ip"),
-                "country": doc.get("location_name") or "Simulated",
+                "country": "Synthetic" if is_simulated_event(doc) else "Unknown",
                 "service": doc.get("target_service"),
                 "commands": doc.get("attack_type"),
                 "commands_executed": doc.get("attack_type"),
@@ -1588,60 +1493,28 @@ def generate_training_events(topology: Dict[str, Any], episodes: int) -> List[Di
 @app.on_event("startup")
 async def startup() -> None:
     containment_manager.start()
+    checkpoint.restore(ml_detector, rl_agent)
     runtime_store.ensure_connected()
+    build_model_metrics_payload()
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
     containment_manager.stop()
+    runtime_store.client.close()
 
 
 @app.exception_handler(RequestValidationError)
 async def request_validation_exception_handler(request: Request, exc: RequestValidationError):
-    _log_validation_errors(exc.errors(), exc.body)
-    return JSONResponse(status_code=422, content={"detail": exc.errors()})
-
-
-@app.exception_handler(ValidationError)
-async def pydantic_validation_exception_handler(request: Request, exc: ValidationError):
-    _log_validation_errors(exc.errors(), None)
-    return JSONResponse(status_code=422, content={"detail": exc.errors()})
-
-
-@app.exception_handler(Exception)
-async def unhandled_exception_handler(request: Request, exc: Exception):
-    logger.exception("Unhandled AI service error on %s", request.url.path)
-    return JSONResponse(
-        status_code=500,
-        content={
-            "detail": "Internal AI-service error",
-            "path": request.url.path,
-            "timestamp": utcnow_iso(),
-        },
-    )
+    return JSONResponse(status_code=422, content={"detail": "Invalid request fields"})
 
 
 @app.get("/health")
-async def health() -> Dict[str, Any]:
-    try:
-        topology = get_current_topology()
-        return {
-            "status": "operational",
-            "service": "ai-service",
-            "timestamp": utcnow_iso(),
-            "mongo_connected": runtime_store.ensure_connected(),
-            "mongo_uri": runtime_store.active_uri,
-            "topology_name": topology.get("name"),
-            "active_sessions": len(containment_manager.active_sessions().get("sessions", [])),
-        }
-    except Exception as exc:
-        logger.exception("Failed to build health payload")
-        return {
-            "status": "degraded",
-            "service": "ai-service",
-            "timestamp": utcnow_iso(),
-            "detail": str(exc),
-        }
+async def health():
+    ready = runtime_store.ensure_connected()
+    return {"status": "ready" if ready else "degraded", "mongo_connected": ready,
+            "demo": True, "model_ready": ml_detector.is_trained, "checkpoint": checkpoint.status,
+            "checkpoint_loaded": checkpoint.loaded, "rl_updates": rl_agent.total_updates}
 
 
 @app.post("/api/v1/network/topology")
@@ -1664,7 +1537,10 @@ async def upload_network_topology(request: Request) -> Dict[str, Any]:
                 body=raw_body.decode("utf-8", errors="replace"),
             ) from exc
 
-        topology_request = TopologyUploadRequest.model_validate(payload)
+        try:
+            topology_request = TopologyUploadRequest.model_validate(payload)
+        except ValidationError:
+            raise HTTPException(422, "Invalid topology fields")
         normalized = set_current_topology(topology_request.normalized_payload())
         return {
             "status": "success",
@@ -1678,64 +1554,116 @@ async def upload_network_topology(request: Request) -> Dict[str, Any]:
     except (HTTPException, RequestValidationError):
         raise
     except Exception as exc:
-        logger.exception("Failed to upload network topology")
+        logger.error("Failed to upload network topology")
         raise HTTPException(status_code=500, detail="Failed to upload topology") from exc
 
 
-@app.post("/api/v1/telemetry/ingest")
-async def ingest_live_telemetry(request: Request) -> Dict[str, Any]:
+def accepted(doc, duplicate=False):
+    return {
+        "status": "accepted", "duplicate": duplicate, "runtime_event_id": doc["runtime_event_id"],
+        "chosen_action": doc["proposed_action"], "containment": doc["containment"],
+        "ml_detection": doc["detection"], "risk": doc["risk"], "runtime_document": doc,
+    }
+
+
+async def ingest(request, synthetic):
     try:
-        raw_body = await request.body()
-        raw_text = raw_body.decode("utf-8", errors="replace")
-        if not raw_text.strip():
-            raise RequestValidationError(
-                [
-                    {
-                        "type": "missing",
-                        "loc": ("body",),
-                        "msg": "Request body is empty",
-                        "input": raw_text,
-                    }
-                ],
-                body=raw_text,
-            )
-
+        payload = normalize_trigger_payload_shape(await request.json())
+        parsed = SimulationTriggerRequest.model_validate({**payload, "attack_type": payload.get("attack_type", "unknown")})
+        src = str(ipaddress.ip_address(parsed.src_ip or parsed.source_ip))
+        dst = str(ipaddress.ip_address(parsed.dst_ip or parsed.target_ip))
+        observed = parse_iso_timestamp(parsed.observed_at or utcnow_iso())
+        if not observed or not (0 <= parsed.dst_port <= 65535 and 0 <= (parsed.src_port or 0) <= 65535):
+            raise ValueError()
+        sensor_id = str(uuid.UUID(str(payload["sensor_event_id"]))) if payload.get("sensor_event_id") else None
+        if request.state.role == "sensor" and (
+            not sensor_id or not parsed.observed_at or not parsed.src_port or not parsed.dst_port
+            or parsed.protocol.upper() != "TCP" or parsed.connection_count != 1
+        ):
+            raise ValueError()
+        if not all(math.isfinite(v) and v >= 0 for v in (parsed.duration, parsed.payload_entropy)):
+            raise ValueError()
+        if synthetic and not payload.get("attack_type"):
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(422, "Invalid flow metadata")
+    if not runtime_store.ensure_connected():
+        raise HTTPException(503, "Event store unavailable. Retry with the same ID.")
+    if sensor_id:
         try:
-            parsed_payload = json.loads(raw_text)
-        except json.JSONDecodeError as exc:
-            raise RequestValidationError(
-                [
-                    {
-                        "type": "json_invalid",
-                        "loc": ("body",),
-                        "msg": f"Invalid JSON at character {exc.pos}: {exc.msg}",
-                        "input": raw_text,
-                    }
-                ],
-                body=raw_text,
-            ) from exc
+            previous = runtime_store.lookup(sensor_id)
+            if previous:
+                if previous.get("is_simulated") != synthetic or previous.get("src_ip") != src or previous.get("dst_ip") != dst:
+                    raise HTTPException(409, "Conflicting event ID")
+                return accepted(previous, True)
+        except PyMongoError:
+            raise HTTPException(503, "Event store unavailable")
 
-        normalized_payload = normalize_trigger_payload_shape(parsed_payload)
-        topology = ensure_live_topology_entities(normalized_payload)
-        event, detection, risk, decision_result, runtime_document = process_runtime_payload(normalized_payload, topology)
-        stored_document = persist_runtime_document(runtime_document)
+    source = "synthetic" if synthetic else "windows_tcp" if request.state.role == "sensor" else "manual"
+    if not synthetic:
+        # Measured data only. Never accept a classifier label from the sensor.
+        payload = {k: v for k, v in payload.items() if k in {
+            "src_port", "dst_port", "packet_size", "duration", "payload_entropy", "connection_count", "protocol"
+        }}
+    payload.update(src_ip=src, dst_ip=dst, observed_at=observed.isoformat())
+    if not ml_detector.is_trained:
+        build_model_metrics_payload()
+    missing = [k for k in ("packet_size", "payload_entropy", "duration") if payload.get(k) is None]
+    for key in missing:
+        payload[key] = ml_detector.medians[key]
+    topology = get_current_topology()
+    merge_discovered_flow(topology, payload)
+    # One event-loop writer. Roll back agent changes if persistence fails.
+    snapshot = copy.deepcopy(rl_agent.__dict__)
+    event, detection, risk, policy, doc = process_runtime_payload(payload, topology)
+    doc.update(provenance=source, event_kind="simulation_trigger" if synthetic else "telemetry",
+               is_simulated=synthetic, timestamp=event["observed_at"], updated_at=utcnow_iso(),
+               proposed_action=policy["action"], outcome="demo_proposal", imputed_features=missing,
+               payload_entropy=event["payload_entropy"], connection_count=event["connection_count"],
+               epsilon=rl_agent.epsilon, location_name=payload.get("location_name"))
+    # Model features have numeric floors. Keep original observations in storage.
+    if "duration" in payload:
+        doc["duration"] = doc["event"]["duration"] = parsed.duration
+    for key in missing:
+        doc[key] = None
+        if key in doc["event"]:
+            doc["event"][key] = None
+    if sensor_id:
+        doc["sensor_event_id"] = sensor_id
+    try:
+        stored = persist_runtime_document(doc)
+    except (PyMongoError, RuntimeError):
+        rl_agent.__dict__.update(snapshot)
+        raise HTTPException(503, "Durable write unconfirmed. Retry with the same ID.")
+    if detection["is_attack"]:
+        checkpoint.save(ml_detector, rl_agent)
+    ensure_live_topology_entities(payload)
+    logger.info("persisted event=%s source=%s", doc["runtime_event_id"], source)
+    return accepted(stored)
 
-        return {
-            "status": "accepted",
-            "runtime_event_id": stored_document["runtime_event_id"],
-            "insertion_id": stored_document["_id"],
-            "ml_detection": detection,
-            "risk": risk,
-            "chosen_action": decision_result["action"],
-            "containment": stored_document.get("containment"),
-            "runtime_document": stored_document,
-            "topology_summary": build_network_graph_payload()["summary"],
-        }
-    except (HTTPException, RequestValidationError):
-        raise
-    except Exception as exc:
-        logger.exception("Failed to ingest live telemetry")
-        raise HTTPException(status_code=500, detail="Failed to ingest live telemetry") from exc
+
+@app.post("/api/v1/telemetry/ingest")
+async def ingest_live_telemetry(request: Request):
+    return await ingest(request, False)
+
+
+@app.post("/api/v1/simulation/trigger")
+async def trigger_simulation(request: Request):
+    return await ingest(request, True)
+
+
+@app.post("/api/v1/incidents/{event_id}/resolve")
+async def resolve_incident(event_id: str):
+    try:
+        result = runtime_store.collection.update_one(
+            {"runtime_event_id": event_id, "is_attack": True, "outcome": "demo_proposal"},
+            {"$set": {"system_state": "Resolved", "status": "resolved", "updated_at": utcnow_iso()}})
+    except PyMongoError:
+        raise HTTPException(503, "Event store unavailable")
+    if not result.matched_count:
+        raise HTTPException(404, "Demo incident not found")
+    logger.info("resolved demo incident id=%s", event_id)
+    return {"status": "resolved", "event_id": event_id}
 
 
 @app.get("/api/v1/network/graph")
@@ -1743,7 +1671,7 @@ async def get_network_graph() -> JSONResponse:
     try:
         return JSONResponse(content=build_network_graph_payload())
     except Exception as exc:
-        logger.exception("Failed to build network graph")
+        logger.error("Failed to build network graph")
         raise HTTPException(status_code=500, detail="Failed to build network graph") from exc
 
 
@@ -1754,8 +1682,10 @@ async def get_overview_summary(
     try:
         range_key = resolve_window(time_range)["key"]
         return JSONResponse(content=build_overview_payload(range_key))
+    except HTTPException:
+        raise
     except Exception as exc:
-        logger.exception("Failed to build overview summary")
+        logger.error("Failed to build overview summary")
         raise HTTPException(status_code=500, detail="Failed to build overview summary") from exc
 
 
@@ -1764,7 +1694,7 @@ async def get_network_topology_alias() -> JSONResponse:
     try:
         return JSONResponse(content=build_network_graph_payload())
     except Exception as exc:
-        logger.exception("Failed to build topology alias payload")
+        logger.error("Failed to build topology alias payload")
         raise HTTPException(status_code=500, detail="Failed to build topology alias payload") from exc
 
 
@@ -1773,7 +1703,7 @@ async def get_lateral_graph() -> JSONResponse:
     try:
         return JSONResponse(content=build_lateral_graph_payload())
     except Exception as exc:
-        logger.exception("Failed to build lateral graph")
+        logger.error("Failed to build lateral graph")
         raise HTTPException(status_code=500, detail="Failed to build lateral graph") from exc
 
 
@@ -1783,7 +1713,7 @@ async def get_trust_scores() -> JSONResponse:
     try:
         return JSONResponse(content=build_trust_scores_payload())
     except Exception as exc:
-        logger.exception("Failed to build trust scores")
+        logger.error("Failed to build trust scores")
         raise HTTPException(status_code=500, detail="Failed to build trust scores") from exc
 
 
@@ -1793,7 +1723,7 @@ async def get_model_metrics() -> JSONResponse:
     try:
         return JSONResponse(content=build_model_metrics_payload())
     except Exception as exc:
-        logger.exception("Failed to build model metrics")
+        logger.error("Failed to build model metrics")
         raise HTTPException(status_code=500, detail="Failed to build model metrics") from exc
 
 
@@ -1802,7 +1732,7 @@ async def get_rl_stats() -> JSONResponse:
     try:
         return JSONResponse(content=rl_agent.stats())
     except Exception as exc:
-        logger.exception("Failed to build RL stats")
+        logger.error("Failed to build RL stats")
         raise HTTPException(status_code=500, detail="Failed to build RL stats") from exc
 
 
@@ -1811,7 +1741,7 @@ async def get_q_table() -> JSONResponse:
     try:
         return JSONResponse(content=rl_agent.q_table_summary())
     except Exception as exc:
-        logger.exception("Failed to build RL q-table summary")
+        logger.error("Failed to build RL q-table summary")
         raise HTTPException(status_code=500, detail="Failed to build RL q-table") from exc
 
 
@@ -1822,27 +1752,30 @@ async def train_rl(episodes: int = Query(default=200, ge=10, le=2000)) -> Dict[s
         last_result = None
         for event in generate_training_events(topology, episodes):
             last_result = rl_agent.evaluate_transition(event, topology)
+        if not last_result:
+            return {"status": "skipped", "episodes": 0, "stats": rl_agent.stats()}
+        checkpoint.save(ml_detector, rl_agent)
         return {"status": "trained", "episodes": episodes, "last_result": last_result, "stats": rl_agent.stats()}
     except Exception as exc:
-        logger.exception("Failed to train RL agent")
+        logger.error("Failed to train RL agent")
         raise HTTPException(status_code=500, detail="Failed to train RL agent") from exc
 
 
 @app.post("/api/ml/train")
 async def train_ml() -> Dict[str, Any]:
     try:
-        runtime_events = recent_runtime_documents(limit=400)
-        training_result = ml_detector.train(runtime_events=runtime_events)
+        training_result = ml_detector.train()
+        checkpoint.save(ml_detector, rl_agent)
         return {
             "status": "retrained",
             "metrics": {
                 **training_result["metrics"],
-                "runtime_training_events": len(runtime_events),
+                "runtime_training_events": 0,
                 "rl_total_updates": rl_agent.stats()["total_updates"],
             },
         }
     except Exception as exc:
-        logger.exception("Failed to retrain model metrics")
+        logger.error("Failed to retrain model metrics")
         raise HTTPException(status_code=500, detail="Failed to retrain ML metrics") from exc
 
 
@@ -1856,7 +1789,7 @@ async def detect_runtime_telemetry(request: Request) -> Dict[str, Any]:
     except (HTTPException, RequestValidationError):
         raise
     except Exception as exc:
-        logger.exception("Failed to classify telemetry payload")
+        logger.error("Failed to classify telemetry payload")
         raise HTTPException(status_code=500, detail="Failed to classify telemetry payload") from exc
 
 
@@ -1865,7 +1798,7 @@ async def get_honeypot_stats() -> JSONResponse:
     try:
         return JSONResponse(content=build_honeypot_stats_payload())
     except Exception as exc:
-        logger.exception("Failed to build honeypot stats")
+        logger.error("Failed to build honeypot stats")
         raise HTTPException(status_code=500, detail="Failed to build honeypot stats") from exc
 
 
@@ -1874,7 +1807,7 @@ async def get_honeypot_captures() -> JSONResponse:
     try:
         return JSONResponse(content=build_honeypot_captures_payload())
     except Exception as exc:
-        logger.exception("Failed to build honeypot captures")
+        logger.error("Failed to build honeypot captures")
         raise HTTPException(status_code=500, detail="Failed to build honeypot captures") from exc
 
 
@@ -1883,7 +1816,7 @@ async def get_redteam_scenarios() -> JSONResponse:
     try:
         return JSONResponse(content=build_red_team_scenarios_payload())
     except Exception as exc:
-        logger.exception("Failed to build red-team scenarios")
+        logger.error("Failed to build red-team scenarios")
         raise HTTPException(status_code=500, detail="Failed to build red-team scenarios") from exc
 
 
@@ -1892,7 +1825,7 @@ async def simulate_redteam_preview() -> JSONResponse:
     try:
         return JSONResponse(content=build_single_simulation_preview())
     except Exception as exc:
-        logger.exception("Failed to build red-team preview")
+        logger.error("Failed to build red-team preview")
         raise HTTPException(status_code=500, detail="Failed to build red-team preview") from exc
 
 
@@ -1901,75 +1834,11 @@ async def run_redteam_campaign() -> JSONResponse:
     try:
         return JSONResponse(content=build_red_team_campaign_payload())
     except Exception as exc:
-        logger.exception("Failed to build red-team campaign payload")
+        logger.error("Failed to build red-team campaign payload")
         raise HTTPException(status_code=500, detail="Failed to build campaign payload") from exc
-
-
-@app.post("/api/v1/simulation/trigger")
-async def trigger_simulation(request: Request) -> Dict[str, Any]:
-    try:
-        raw_body = await request.body()
-
-        raw_text = raw_body.decode("utf-8", errors="replace")
-        if not raw_text.strip():
-            raise RequestValidationError(
-                [
-                    {
-                        "type": "missing",
-                        "loc": ("body",),
-                        "msg": "Request body is empty",
-                        "input": raw_text,
-                    }
-                ],
-                body=raw_text,
-            )
-
-        try:
-            parsed_payload = json.loads(raw_text)
-        except json.JSONDecodeError as exc:
-            raise RequestValidationError(
-                [
-                    {
-                        "type": "json_invalid",
-                        "loc": ("body",),
-                        "msg": f"Invalid JSON at character {exc.pos}: {exc.msg}",
-                        "input": raw_text,
-                    }
-                ],
-                body=raw_text,
-            ) from exc
-
-        normalized_payload = normalize_trigger_payload_shape(parsed_payload)
-        SimulationTriggerRequest.model_validate(normalized_payload)
-        topology = ensure_live_topology_entities(normalized_payload)
-        event, detection, risk, rl_result, runtime_document = process_runtime_payload(normalized_payload, topology)
-        stored_document = persist_runtime_document(runtime_document)
-
-        return {
-            "status": "logged",
-            "runtime_event_id": stored_document["runtime_event_id"],
-            "insertion_id": stored_document["_id"],
-            "ml_detection": detection,
-            "risk": risk,
-            "chosen_action": rl_result["action"],
-            "decision_source": "topology_aware_deep_q_network",
-            "reward": rl_result["reward"],
-            "learning_update": rl_result["learning_update"],
-            "xai": rl_result["xai"],
-            "containment": stored_document.get("containment"),
-            "runtime_document": stored_document,
-            "topology_summary": build_network_graph_payload()["summary"],
-        }
-    except (HTTPException, RequestValidationError):
-        raise
-    except ValidationError as exc:
-        raise RequestValidationError(exc.errors(), body="simulation_trigger") from exc
-    except Exception as exc:
-        logger.exception("Failed to process simulation trigger")
-        raise HTTPException(status_code=500, detail="Failed to process simulation trigger") from exc
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="127.0.0.1", port=8000)

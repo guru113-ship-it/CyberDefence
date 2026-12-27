@@ -1,0 +1,23 @@
+.scenario-batch {
+  padding: 16px 18px;
+  color: #bae6fd;
+  font: 13px/1.5 'Share Tech Mono', monospace;
+}
+.scenario-batch h3 { color: #38bdf8; font: 11px Orbitron, sans-serif; letter-spacing: .1em; }
+.scenario-batch p { margin: 9px 0; }
+.scenario-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.scenario-controls select {
+  background: #07192b;
+  color: #e0f2fe;
+  font: inherit;
+  border: 1px solid #155e75;
+  border-radius: 4px;
+  padding: 6px;
+  margin-left: 7px;
+}
+.scenario-results { max-height: 380px; overflow: auto; }
+.scenario-results table { width: 100%; border-collapse: collapse; text-align: left; }
+.scenario-results th { position: sticky; top: 0; color: #38bdf8; background: #07192b; }
+.scenario-results th, .scenario-results td { padding: 7px; border-bottom: 1px solid #16405a; vertical-align: top; }
+.scenario-results summary { cursor: pointer; color: #67e8f9; white-space: nowrap; }
+.scenario-results .risk-detail { max-width: 340px; color: #cbd5e1; }

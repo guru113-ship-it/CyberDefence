@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
+import { resolveIncident } from '../utils/api';
 import AnalyticsPanel from './AnalyticsPanel';
 
 const SEV_COLOR = { critical:'#ef4444', high:'#f59e0b', medium:'#06b6d4', low:'#10b981' };
 
-export default function AlertsPanel({ alerts = [] }) {
+export default function AlertsPanel({ alerts = [], admin }) {
   const [tab, setTab] = useState(() => {
     try {
       const requested = window.sessionStorage.getItem('axiom:alerts-tab');
@@ -13,6 +14,7 @@ export default function AlertsPanel({ alerts = [] }) {
       return 'alerts';
     }
   });
+  const [error, setError] = useState("");
   const [filter, setFilter] = useState('all');
   const filtered = filter === 'all' ? alerts : alerts.filter(a => a.severity === filter);
 
@@ -52,7 +54,7 @@ export default function AlertsPanel({ alerts = [] }) {
               ))}
             </div>
             <span style={{ marginLeft:'auto', fontFamily:"'Share Tech Mono'", fontSize:10, color:'#ef4444' }}>
-              {alerts.filter(a=>a.severity==='critical').length} CRITICAL ACTIVE
+              {alerts.filter(a=>a.severity==='critical' && a.status==='active').length} CRITICAL ACTIVE
             </span>
           </>
         )}
@@ -64,6 +66,7 @@ export default function AlertsPanel({ alerts = [] }) {
         )}
       </div>
 
+      {error && <div role="alert">{error}</div>}
       {tab === 'analytics' ? <AnalyticsPanel /> : (
         <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fill,minmax(340px,1fr))', gap:10 }}>
           {filtered.slice(0,50).map((alert, i) => {
@@ -82,15 +85,19 @@ export default function AlertsPanel({ alerts = [] }) {
                   </span>
                 </div>
                 <div style={{ fontFamily:'Orbitron', fontSize:11, color:'#e0f2fe', fontWeight:700, marginBottom:6 }}>
-                  {alert.title || alert.attack_type?.replace(/_/g,' ').toUpperCase() || 'THREAT DETECTED'}
+                  {alert.is_simulated && "SYNTHETIC · "}{alert.title || alert.attack_type?.replace(/_/g,' ').toUpperCase() || 'THREAT DETECTED'}
                 </div>
                 <div style={{ display:'flex', gap:12, fontFamily:"'Share Tech Mono'", fontSize:10, color:'#38bdf8', marginBottom:8 }}>
                   <span>SRC: {alert.src_ip}</span>
                   <span>DST: {alert.dst_ip || '—'}</span>
                 </div>
+                <div style={{color:'#7dd3fc',fontSize:12,marginBottom:8}}>{alert.event_id} · {alert.status.toUpperCase()}
+                  {admin && alert.status === 'active' && alert.outcome==='demo_proposal' &&
+                    <button style={{marginLeft:12}} className="overview-link-btn" onClick={()=>resolveIncident(alert.event_id).then(()=>setError("")).catch(()=>setError("Update failed"))}>RESOLVE</button>}
+                </div>
                 {alert.action_taken && (
                   <div style={{ padding:'4px 8px', background:'rgba(6,182,212,0.1)', border:'1px solid rgba(6,182,212,0.2)', borderRadius:2 }}>
-                    <span style={{ fontFamily:"'Share Tech Mono'", fontSize:9, color:'#38bdf8' }}>ACTION: </span>
+                    <span style={{ fontFamily:"'Share Tech Mono'", fontSize:9, color:'#38bdf8' }}>{alert.proposal} · </span>
                     <span style={{ fontFamily:"'Share Tech Mono'", fontSize:9, color:'#10b981' }}>
                       {alert.action_taken?.replace(/_/g,' ').toUpperCase()}
                     </span>
@@ -101,7 +108,7 @@ export default function AlertsPanel({ alerts = [] }) {
           })}
           {!filtered.length && (
             <div style={{ gridColumn:'1/-1', textAlign:'center', padding:40 }}>
-              <div style={{ fontFamily:'Orbitron', fontSize:14, color:'#10b981', marginBottom:8 }}>✓ ALL CLEAR</div>
+              <div style={{ fontFamily:'Orbitron', fontSize:14, color:'#10b981', marginBottom:8 }}>NO MATCHING ALERTS</div>
               <div style={{ fontFamily:"'Share Tech Mono'", fontSize:11, color:'#38bdf8' }}>No {filter==='all'?'':filter} alerts at this time</div>
             </div>
           )}

@@ -1,0 +1,12 @@
+{
+  "name": "Isolated classroom example",
+  "nodes": [
+    {"id": "192.0.2.10", "label": "Test client", "zone": "internet", "type": "external", "criticality": 0.1},
+    {"id": "198.51.100.10", "label": "Web application", "zone": "dmz", "type": "web", "criticality": 0.6},
+    {"id": "203.0.113.10", "label": "Records database", "zone": "secure", "type": "database", "criticality": 0.95}
+  ],
+  "edges": [
+    {"from": "192.0.2.10", "to": "198.51.100.10", "relation": "HTTPS"},
+    {"from": "198.51.100.10", "to": "203.0.113.10", "relation": "Database connection"}
+  ]
+}

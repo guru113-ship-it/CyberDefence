@@ -1,0 +1,16 @@
+.live-monitor { color:#bae6fd; font:13px/1.55 'Share Tech Mono',monospace; }
+.live-monitor .cyber-panel { padding:16px; margin-bottom:12px; overflow:auto; }
+.live-monitor header { display:flex; align-items:center; flex-wrap:wrap; gap:16px; }
+.live-monitor h2 { font:12px Orbitron,sans-serif; letter-spacing:.1em; color:#67e8f9; margin:0; }
+.live-monitor p { margin:10px 0 0; }
+.live-monitor .ok { color:#34d399; }
+.live-monitor .warn { color:#fbbf24; }
+.live-monitor .live-sources { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; margin:14px 0; }
+.live-sources div { padding:12px; background:#062035; border-left:2px solid #0e7490; }
+.live-sources strong { display:block; font-size:17px; color:#e0f2fe; }
+.live-monitor summary { color:#67e8f9; cursor:pointer; }
+.live-monitor table { width:100%; margin-top:10px; text-align:left; border-collapse:collapse; }
+.live-monitor th,.live-monitor td { padding:9px; border-bottom:1px solid #16405a; }
+.live-monitor th { color:#38bdf8; }
+
+.live-monitor select { margin:10px 0; padding:6px; background:#062035; color:#bae6fd; border:1px solid #0e7490; }

@@ -1,0 +1,30 @@
+{
+  "dataset": "CTU capture 47",
+  "url": "https://mcfp.felk.cvut.cz/publicDatasets/CTU-Malware-Capture-Botnet-47/detailed-bidirectional-flow-labels/capture20110816.binetflow",
+  "sha256": "801800eeda9a5a44868b1e3e492f93dc6d52b5d14566c1d8431c9e85d0d2adaa",
+  "rows": 558919,
+  "tcp": 128193,
+  "evaluated": 7326,
+  "botnet": 4600,
+  "normal": 2726,
+  "rules": {
+    "tp": 3963,
+    "fp": 121,
+    "tn": 2605,
+    "fn": 637,
+    "precision": 0.97037,
+    "recall": 0.86152,
+    "f1": 0.91271,
+    "false_positive_rate": 0.04439
+  },
+  "ensemble": {
+    "tp": 0,
+    "fp": 0,
+    "tn": 2726,
+    "fn": 4600,
+    "precision": null,
+    "recall": 0.0,
+    "f1": 0.0,
+    "false_positive_rate": 0.0
+  }
+}

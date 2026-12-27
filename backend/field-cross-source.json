@@ -1,0 +1,604 @@
+{
+  "features": [
+    "source volume",
+    "service volume",
+    "hosts per service",
+    "repeated connection",
+    "ports per host",
+    "host volume",
+    "service share",
+    "host diversity",
+    "repeat share",
+    "web service",
+    "system port",
+    "dynamic port",
+    "5s burst",
+    "5s repeats",
+    "previous connection gap",
+    "previous peer gap",
+    "5min source volume",
+    "5min peer volume",
+    "5min service volume",
+    "mail service",
+    "remote access",
+    "name service",
+    "file service"
+  ],
+  "sklearn": "1.4.2",
+  "training": {
+    "46": {
+      "rows": 2537,
+      "positive": 849
+    },
+    "48": {
+      "rows": 531,
+      "positive": 41
+    },
+    "50": {
+      "rows": 4800,
+      "positive": 2400
+    },
+    "51": {
+      "rows": 2482,
+      "positive": 82
+    },
+    "52": {
+      "rows": 230,
+      "positive": 6
+    },
+    "UNSW-early": {
+      "rows": 6719,
+      "positive": 4319
+    }
+  },
+  "calibration": {},
+  "benchmark": {
+    "XGBoost": {
+      "mean_f1": 0.42021,
+      "threshold": 0.99,
+      "sources": {
+        "45": {
+          "tp": 49,
+          "fp": 44,
+          "tn": 9503,
+          "fn": 1148,
+          "precision": 0.52688,
+          "recall": 0.04094,
+          "f1": 0.07597,
+          "false_positive_rate": 0.00461,
+          "accuracy": 0.88905
+        },
+        "UNSW-middle": {
+          "tp": 2507,
+          "fp": 440,
+          "tn": 56332,
+          "fn": 1105,
+          "precision": 0.8507,
+          "recall": 0.69408,
+          "f1": 0.76445,
+          "false_positive_rate": 0.00775,
+          "accuracy": 0.97441
+        }
+      }
+    },
+    "LightGBM": {
+      "mean_f1": 0.4353,
+      "threshold": 0.96,
+      "sources": {
+        "45": {
+          "tp": 41,
+          "fp": 51,
+          "tn": 9496,
+          "fn": 1156,
+          "precision": 0.44565,
+          "recall": 0.03425,
+          "f1": 0.06362,
+          "false_positive_rate": 0.00534,
+          "accuracy": 0.88766
+        },
+        "UNSW-middle": {
+          "tp": 2820,
+          "fp": 557,
+          "tn": 56215,
+          "fn": 792,
+          "precision": 0.83506,
+          "recall": 0.78073,
+          "f1": 0.80698,
+          "false_positive_rate": 0.00981,
+          "accuracy": 0.97766
+        }
+      }
+    },
+    "CatBoost": {
+      "mean_f1": 0.818085,
+      "threshold": 0.96,
+      "sources": {
+        "45": {
+          "tp": 918,
+          "fp": 30,
+          "tn": 9517,
+          "fn": 279,
+          "precision": 0.96835,
+          "recall": 0.76692,
+          "f1": 0.85594,
+          "false_positive_rate": 0.00314,
+          "accuracy": 0.97124
+        },
+        "UNSW-middle": {
+          "tp": 2629,
+          "fp": 498,
+          "tn": 56274,
+          "fn": 983,
+          "precision": 0.84074,
+          "recall": 0.72785,
+          "f1": 0.78023,
+          "false_positive_rate": 0.00877,
+          "accuracy": 0.97547
+        }
+      }
+    },
+    "Random forest": {
+      "mean_f1": 0.58973,
+      "threshold": 0.87,
+      "sources": {
+        "45": {
+          "tp": 304,
+          "fp": 56,
+          "tn": 9491,
+          "fn": 893,
+          "precision": 0.84444,
+          "recall": 0.25397,
+          "f1": 0.39049,
+          "false_positive_rate": 0.00587,
+          "accuracy": 0.91167
+        },
+        "UNSW-middle": {
+          "tp": 2690,
+          "fp": 517,
+          "tn": 56255,
+          "fn": 922,
+          "precision": 0.83879,
+          "recall": 0.74474,
+          "f1": 0.78897,
+          "false_positive_rate": 0.00911,
+          "accuracy": 0.97617
+        }
+      }
+    },
+    "Voting ensemble": {
+      "mean_f1": 0.46094999999999997,
+      "threshold": 0.9,
+      "sources": {
+        "45": {
+          "tp": 187,
+          "fp": 40,
+          "tn": 9507,
+          "fn": 1010,
+          "precision": 0.82379,
+          "recall": 0.15622,
+          "f1": 0.26264,
+          "false_positive_rate": 0.00419,
+          "accuracy": 0.90227
+        },
+        "UNSW-middle": {
+          "tp": 2017,
+          "fp": 490,
+          "tn": 56282,
+          "fn": 1595,
+          "precision": 0.80455,
+          "recall": 0.55842,
+          "f1": 0.65926,
+          "false_positive_rate": 0.00863,
+          "accuracy": 0.96547
+        }
+      }
+    }
+  },
+  "tests": {
+    "47": {
+      "model": {
+        "tp": 3846,
+        "fp": 2,
+        "tn": 2724,
+        "fn": 754,
+        "precision": 0.99948,
+        "recall": 0.83609,
+        "f1": 0.91051,
+        "false_positive_rate": 0.00073,
+        "accuracy": 0.89681
+      },
+      "combined": {
+        "tp": 4236,
+        "fp": 123,
+        "tn": 2603,
+        "fn": 364,
+        "precision": 0.97178,
+        "recall": 0.92087,
+        "f1": 0.94564,
+        "false_positive_rate": 0.04512,
+        "accuracy": 0.93352
+      },
+      "anomaly": {
+        "tp": 0,
+        "fp": 0,
+        "tn": 2726,
+        "fn": 4600,
+        "precision": null,
+        "recall": 0.0,
+        "f1": 0.0,
+        "false_positive_rate": 0.0,
+        "accuracy": 0.3721
+      },
+      "families": {
+        "Botnet": {
+          "total": 4600,
+          "detected": 3846
+        }
+      },
+      "rules": {
+        "tp": 3963,
+        "fp": 121,
+        "tn": 2605,
+        "fn": 637,
+        "precision": 0.97037,
+        "recall": 0.86152,
+        "f1": 0.91271,
+        "false_positive_rate": 0.04439,
+        "accuracy": 0.89653
+      }
+    },
+    "53": {
+      "model": {
+        "tp": 1,
+        "fp": 1,
+        "tn": 3036,
+        "fn": 360,
+        "precision": 0.5,
+        "recall": 0.00277,
+        "f1": 0.00551,
+        "false_positive_rate": 0.00033,
+        "accuracy": 0.89376
+      },
+      "combined": {
+        "tp": 1,
+        "fp": 224,
+        "tn": 2813,
+        "fn": 360,
+        "precision": 0.00444,
+        "recall": 0.00277,
+        "f1": 0.00341,
+        "false_positive_rate": 0.07376,
+        "accuracy": 0.82813
+      },
+      "anomaly": {
+        "tp": 0,
+        "fp": 0,
+        "tn": 3037,
+        "fn": 361,
+        "precision": null,
+        "recall": 0.0,
+        "f1": 0.0,
+        "false_positive_rate": 0.0,
+        "accuracy": 0.89376
+      },
+      "families": {
+        "Botnet": {
+          "total": 361,
+          "detected": 1
+        }
+      },
+      "rules": {
+        "tp": 0,
+        "fp": 223,
+        "tn": 2814,
+        "fn": 361,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "false_positive_rate": 0.07343,
+        "accuracy": 0.82813
+      }
+    },
+    "UNSW-late": {
+      "model": {
+        "tp": 2882,
+        "fp": 806,
+        "tn": 54628,
+        "fn": 1100,
+        "precision": 0.78145,
+        "recall": 0.72376,
+        "f1": 0.7515,
+        "false_positive_rate": 0.01454,
+        "accuracy": 0.96792
+      },
+      "combined": {
+        "tp": 2907,
+        "fp": 8337,
+        "tn": 47097,
+        "fn": 1075,
+        "precision": 0.25854,
+        "recall": 0.73004,
+        "f1": 0.38185,
+        "false_positive_rate": 0.1504,
+        "accuracy": 0.84159
+      },
+      "anomaly": {
+        "tp": 4,
+        "fp": 1,
+        "tn": 55433,
+        "fn": 3978,
+        "precision": 0.8,
+        "recall": 0.001,
+        "f1": 0.00201,
+        "false_positive_rate": 2e-05,
+        "accuracy": 0.93303
+      },
+      "families": {
+        "Analysis": {
+          "total": 57,
+          "detected": 26
+        },
+        "Backdoor": {
+          "total": 27,
+          "detected": 24
+        },
+        "Dos": {
+          "total": 234,
+          "detected": 186
+        },
+        "Exploits": {
+          "total": 1767,
+          "detected": 1367
+        },
+        "Fuzzers": {
+          "total": 1164,
+          "detected": 686
+        },
+        "Generic": {
+          "total": 202,
+          "detected": 146
+        },
+        "Reconnaissance": {
+          "total": 472,
+          "detected": 397
+        },
+        "Shellcode": {
+          "total": 48,
+          "detected": 42
+        },
+        "Worms": {
+          "total": 11,
+          "detected": 8
+        }
+      },
+      "rules": {
+        "tp": 32,
+        "fp": 7537,
+        "tn": 47897,
+        "fn": 3950,
+        "precision": 0.00423,
+        "recall": 0.00804,
+        "f1": 0.00554,
+        "false_positive_rate": 0.13596,
+        "accuracy": 0.80667
+      }
+    },
+    "CIC-Friday": {
+      "model": {
+        "tp": 1,
+        "fp": 1145,
+        "tn": 63631,
+        "fn": 128026,
+        "precision": 0.00087,
+        "recall": 1e-05,
+        "f1": 2e-05,
+        "false_positive_rate": 0.01768,
+        "accuracy": 0.33004
+      },
+      "combined": {
+        "tp": 126998,
+        "fp": 33660,
+        "tn": 31116,
+        "fn": 1029,
+        "precision": 0.79049,
+        "recall": 0.99196,
+        "f1": 0.87984,
+        "false_positive_rate": 0.51964,
+        "accuracy": 0.82008
+      },
+      "anomaly": {
+        "tp": 120748,
+        "fp": 1489,
+        "tn": 63287,
+        "fn": 7279,
+        "precision": 0.98782,
+        "recall": 0.94314,
+        "f1": 0.96496,
+        "false_positive_rate": 0.02299,
+        "accuracy": 0.95452
+      },
+      "families": {
+        "DDoS": {
+          "total": 128027,
+          "detected": 1
+        }
+      },
+      "rules": {
+        "tp": 126997,
+        "fp": 32515,
+        "tn": 32261,
+        "fn": 1030,
+        "precision": 0.79616,
+        "recall": 0.99195,
+        "f1": 0.88334,
+        "false_positive_rate": 0.50196,
+        "accuracy": 0.82601
+      }
+    },
+    "47-poll": {
+      "model": {
+        "tp": 2555,
+        "fp": 6,
+        "tn": 1783,
+        "fn": 267,
+        "precision": 0.99766,
+        "recall": 0.90539,
+        "f1": 0.94928,
+        "false_positive_rate": 0.00335,
+        "accuracy": 0.94079
+      },
+      "combined": {
+        "tp": 2559,
+        "fp": 106,
+        "tn": 1683,
+        "fn": 263,
+        "precision": 0.96023,
+        "recall": 0.9068,
+        "f1": 0.93275,
+        "false_positive_rate": 0.05925,
+        "accuracy": 0.91997
+      },
+      "anomaly": {
+        "tp": 0,
+        "fp": 0,
+        "tn": 1789,
+        "fn": 2822,
+        "precision": null,
+        "recall": 0.0,
+        "f1": 0.0,
+        "false_positive_rate": 0.0,
+        "accuracy": 0.38799
+      },
+      "families": {
+        "Botnet": {
+          "total": 2822,
+          "detected": 2555
+        }
+      },
+      "rules": {
+        "tp": 777,
+        "fp": 100,
+        "tn": 1689,
+        "fn": 2045,
+        "precision": 0.88597,
+        "recall": 0.27534,
+        "f1": 0.42011,
+        "false_positive_rate": 0.0559,
+        "accuracy": 0.53481
+      }
+    },
+    "53-poll": {
+      "model": {
+        "tp": 2,
+        "fp": 2,
+        "tn": 2036,
+        "fn": 357,
+        "precision": 0.5,
+        "recall": 0.00557,
+        "f1": 0.01102,
+        "false_positive_rate": 0.00098,
+        "accuracy": 0.85023
+      },
+      "combined": {
+        "tp": 2,
+        "fp": 2,
+        "tn": 2036,
+        "fn": 357,
+        "precision": 0.5,
+        "recall": 0.00557,
+        "f1": 0.01102,
+        "false_positive_rate": 0.00098,
+        "accuracy": 0.85023
+      },
+      "anomaly": {
+        "tp": 0,
+        "fp": 0,
+        "tn": 2038,
+        "fn": 359,
+        "precision": null,
+        "recall": 0.0,
+        "f1": 0.0,
+        "false_positive_rate": 0.0,
+        "accuracy": 0.85023
+      },
+      "families": {
+        "Botnet": {
+          "total": 359,
+          "detected": 2
+        }
+      },
+      "rules": {
+        "tp": 0,
+        "fp": 0,
+        "tn": 2038,
+        "fn": 359,
+        "precision": null,
+        "recall": 0.0,
+        "f1": 0.0,
+        "false_positive_rate": 0.0,
+        "accuracy": 0.85023
+      }
+    }
+  },
+  "baseline": {
+    "mean": [
+      3.545102119445801,
+      2.569962978363037,
+      1.8037025928497314,
+      1.372186303138733,
+      1.0821701288223267,
+      1.764625072479248,
+      0.6115257740020752,
+      0.5291005373001099,
+      0.17117784917354584,
+      0.7758800387382507,
+      0.8326390385627747,
+      0.03155592456459999,
+      2.028352975845337,
+      1.1169644594192505,
+      0.730010449886322,
+      2.885695219039917,
+      4.797987937927246,
+      1.7575912475585938,
+      3.507105827331543,
+      0.027806706726551056,
+      0.011143512092530727,
+      0.0,
+      0.00978962704539299
+    ],
+    "std": [
+      1.0412423610687256,
+      1.2178056240081787,
+      0.7320452928543091,
+      0.8841840028762817,
+      0.6598446369171143,
+      0.9088572859764099,
+      0.3877362608909607,
+      0.29990261793136597,
+      0.2116221934556961,
+      0.4170099198818207,
+      0.3732967972755432,
+      0.17481452226638794,
+      0.9959668517112732,
+      0.7094684839248657,
+      1.02607262134552,
+      2.35017728805542,
+      1.11021089553833,
+      1.0171438455581665,
+      1.417277455329895,
+      0.16442017257213593,
+      0.10497251898050308,
+      0.0,
+      0.09845808148384094
+    ]
+  },
+  "winner": "CatBoost",
+  "threshold": 0.96,
+  "anomaly_bounds": [
+    0.6344047860163037,
+    1.045563662052158
+  ],
+  "p95_ms": 3.332,
+  "eligible": false,
+  "sha256": "f41ea4a1db0d6d167a7218b4f0f8db6d339c6a5e1c43981f8bd4f51a0f1da7f0"
+}

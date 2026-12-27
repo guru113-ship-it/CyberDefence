@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line } from 'recharts';
-import { fetchRLStats, fetchQTable } from '../utils/api';
+import { fetchRLStats, fetchModel } from '../utils/api';
 
 const ACTION_META = {
+  allow:{color:'#10b981', icon:'✓'}, throttle:{color:'#f59e0b',icon:'⚡'},
   allow_traffic:   { color: '#10b981', icon: '✓', risk: 0 },
   alert_admin:     { color: '#f59e0b', icon: '🔔', risk: 1 },
   rate_limit:      { color: '#06b6d4', icon: '⚡', risk: 2 },
@@ -32,7 +33,7 @@ function DecisionCard({ decision, index }) {
           <span style={{ fontSize: 20 }}>{meta.icon}</span>
           <div>
             <div style={{ fontFamily: 'Orbitron', fontSize: 11, color: meta.color, fontWeight: 700 }}>
-              {decision.action?.replace(/_/g, ' ').toUpperCase()}
+              {decision.is_simulated && 'SYNTHETIC · '}{decision.action?.replace(/_/g, ' ').toUpperCase()}
             </div>
             <div style={{ fontFamily: "'Share Tech Mono'", fontSize: 9, color: '#38bdf8', marginTop: 2 }}>
               {new Date(decision.timestamp).toLocaleTimeString('en-US', { hour12: false })} · {decision.attack_type?.replace(/_/g, ' ')}
@@ -40,23 +41,23 @@ function DecisionCard({ decision, index }) {
           </div>
         </div>
         <div style={{ textAlign: 'right' }}>
-          <div style={{ fontFamily: 'Orbitron', fontSize: 16, color: '#10b981' }}>+{decision.reward_signal?.toFixed(2) ?? '—'}</div>
-          <div style={{ fontFamily: "'Share Tech Mono'", fontSize: 9, color: '#38bdf8' }}>REWARD</div>
+          <div style={{ fontFamily: 'Orbitron', fontSize: 16, color: '#10b981' }}>{decision.reward_signal?.toFixed(2) ?? '—'}</div>
+          <div style={{ fontFamily: "'Share Tech Mono'", fontSize: 9, color: '#38bdf8' }}>TRAINING REWARD</div>
         </div>
       </div>
 
       <div style={{ marginBottom: 6 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
           <span style={{ fontFamily: "'Share Tech Mono'", fontSize: 9, color: '#7dd3fc' }}>CONFIDENCE</span>
-          <span style={{ fontFamily: 'Orbitron', fontSize: 10, color: '#06b6d4' }}>{((decision.confidence || 0.85) * 100).toFixed(0)}%</span>
+          <span style={{ fontFamily: 'Orbitron', fontSize: 10, color: '#06b6d4' }}>{((decision.confidence ?? 0) * 100).toFixed(0)}%</span>
         </div>
         <div style={{ height: 3, background: 'rgba(14,77,107,0.4)', borderRadius: 2 }}>
-          <div style={{ height: 3, width: `${(decision.confidence || 0.85) * 100}%`, background: 'linear-gradient(90deg, #06b6d4, #00f5ff)', borderRadius: 2, boxShadow: '0 0 4px #06b6d4' }} />
+          <div style={{ height: 3, width: `${(decision.confidence ?? 0) * 100}%`, background: 'linear-gradient(90deg, #06b6d4, #00f5ff)', borderRadius: 2, boxShadow: '0 0 4px #06b6d4' }} />
         </div>
       </div>
 
       <div style={{ fontFamily: "'Share Tech Mono'", fontSize: 10, color: '#7dd3fc' }}>
-        ε = {decision.epsilon?.toFixed(4) ?? '0.1500'} · Q-Learning Agent
+        ε = {decision.epsilon?.toFixed(4) ?? '—'} · DQN · {decision.proposal}
       </div>
 
       <div style={{
@@ -73,7 +74,7 @@ function DecisionCard({ decision, index }) {
             {topFeatures.map((feature) => (
               <div key={feature.key} style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
                 <span style={{ fontFamily: "'Share Tech Mono'", fontSize: 9, color: '#7dd3fc' }}>{feature.name}</span>
-                <span style={{ fontFamily: 'Orbitron', fontSize: 10, color: '#10b981' }}>+{feature.contribution}</span>
+                <span style={{ fontFamily: 'Orbitron', fontSize: 10, color: '#10b981' }}>{feature.contribution}</span>
               </div>
             ))}
           </div>
@@ -90,12 +91,15 @@ function DecisionCard({ decision, index }) {
 
 export default function AIDecisionPanel({ decisions }) {
   const [rlStats, setRlStats] = useState(null);
-  const [qTable, setQTable] = useState(null);
+  const [model, setModel] = useState(null);
 
   useEffect(() => {
-    Promise.all([fetchRLStats(), fetchQTable()])
-      .then(([stats, qt]) => { setRlStats(stats); setQTable(qt); })
-      .catch(() => {});
+    const refresh = () => Promise.all([fetchRLStats(), fetchModel()])
+      .then(([stats, qt]) => { setRlStats(stats); setModel(qt); })
+      .catch(() => setModel({error:true}));
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => clearInterval(timer);
   }, []);
 
   const actionCounts = decisions.reduce((acc, d) => {
@@ -120,8 +124,8 @@ export default function AIDecisionPanel({ decisions }) {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 10 }}>
             {[
               { label: 'TOTAL DECISIONS', value: rlStats.total_decisions?.toLocaleString() ?? '—', color: '#06b6d4' },
-              { label: 'ACCURACY', value: `${((rlStats.decision_accuracy ?? 0) * 100).toFixed(1)}%`, color: '#10b981' },
-              { label: 'Q-TABLE STATES', value: rlStats.q_table_states?.toLocaleString() ?? '—', color: '#8b5cf6' },
+              { label: 'POSITIVE REWARD · TRAINING', value: `${((rlStats.decision_accuracy ?? 0) * 100).toFixed(1)}%`, color: '#10b981' },
+              { label: 'DQN UPDATES', value: rlStats.total_updates?.toLocaleString() ?? '—', color: '#8b5cf6' },
               { label: 'EPSILON', value: rlStats.epsilon?.toFixed(4) ?? '—', color: '#f59e0b' },
             ].map(({ label, value, color }) => (
               <div key={label} className="cyber-panel" style={{ padding: '10px 14px' }}>
@@ -134,9 +138,9 @@ export default function AIDecisionPanel({ decisions }) {
 
         <div className="cyber-panel" style={{ padding: '14px 18px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-            <span style={{ fontFamily: 'Orbitron', fontSize: 10, color: '#06b6d4', letterSpacing: '0.1em' }}>AUTONOMOUS DEFENSE DECISIONS</span>
+            <span style={{ fontFamily: 'Orbitron', fontSize: 10, color: '#06b6d4', letterSpacing: '0.1em' }}>DEFENSE PROPOSALS</span>
             <span style={{ fontFamily: "'Share Tech Mono'", fontSize: 10, color: '#10b981' }}>
-              Q-Learning + DQN Active
+              Demo · no enforcement
             </span>
           </div>
           <div style={{ maxHeight: 500, overflowY: 'auto' }}>
@@ -181,34 +185,15 @@ export default function AIDecisionPanel({ decisions }) {
           </ResponsiveContainer>
         </div>
 
-        {qTable && (
-          <div className="cyber-panel" style={{ padding: '14px 18px' }}>
-            <div style={{ fontFamily: 'Orbitron', fontSize: 10, color: '#06b6d4', marginBottom: 10 }}>Q-TABLE TOP STATES</div>
-            {qTable.entries?.slice(0, 5).map((entry, i) => (
-              <div key={i} style={{ marginBottom: 8, padding: '6px 8px', background: 'rgba(6,182,212,0.04)', border: '1px solid rgba(14,77,107,0.3)', borderRadius: 2 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
-                  <span style={{ fontFamily: "'Share Tech Mono'", fontSize: 9, color: '#7dd3fc' }}>
-                    {entry.best_action?.replace(/_/g,' ')}
-                  </span>
-                  <span style={{ fontFamily: 'Orbitron', fontSize: 10, color: '#10b981' }}>
-                    Q={entry.q_value}
-                  </span>
-                </div>
-                <div style={{ fontFamily: "'Share Tech Mono'", fontSize: 8, color: '#38bdf8' }}>{entry.state?.slice(0, 25)}...</div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <div className="cyber-panel" style={{ padding: '14px 18px' }}>
-          <div style={{ fontFamily: 'Orbitron', fontSize: 10, color: '#06b6d4', marginBottom: 10 }}>ZERO TRUST STATUS</div>
-          {['Never Trust', 'Always Verify', 'Least Privilege', 'Micro-Segment'].map(p => (
-            <div key={p} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-              <div style={{ width: 6, height: 6, borderRadius: '50%', background: '#10b981', boxShadow: '0 0 4px #10b981', flexShrink: 0 }} />
-              <span style={{ fontFamily: "'Share Tech Mono'", fontSize: 10, color: '#7dd3fc' }}>{p}</span>
-              <span style={{ marginLeft: 'auto', fontFamily: 'Orbitron', fontSize: 9, color: '#10b981' }}>ACTIVE</span>
-            </div>
-          ))}
+        <div className="cyber-panel" style={{ padding: '14px 18px',color:'#7dd3fc',fontSize:12 }}>
+          <div style={{fontFamily:'Orbitron',fontSize:10,color:'#06b6d4',marginBottom:10}}>SYNTHETIC HOLDOUT · CLASSIFIER</div>
+          {!model ? 'Loading…' : model.error ? 'Model unavailable' : <>
+            <p>{model.ready ? 'READY' : 'UNTRAINED'} · {model.training_samples} train / {model.test_samples} test</p>
+            <p>Precision {model.precision} · Recall {model.recall} · F1 {model.f1_score}</p>
+            <p>False positives {model.false_positives} · Checkpoint {model.checkpoint}</p>
+            <p>DQN replay {rlStats?.replay_buffer_size} · Loss {rlStats?.last_loss}</p>
+            <p>Rewards measure training decisions only.</p>
+          </>}
         </div>
       </div>
     </div>

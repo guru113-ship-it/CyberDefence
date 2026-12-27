@@ -1,12 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { runRedTeamSim, runCampaign, fetchRedTeamScenarios } from '../utils/api';
+import { addFixture, runRedTeamSim, runCampaign, fetchRedTeamScenarios } from '../utils/api';
+
+import ScenarioBatch from './ScenarioBatch';
 
 const STAGE_COLORS = { reconnaissance:'#38bdf8', initial_access:'#f59e0b', execution:'#f97316', lateral_movement:'#ef4444', exfiltration:'#dc2626' };
 
-export default function RedTeamPanel({ events }) {
+export default function RedTeamPanel({ events, admin }) {
   const [scenarios, setScenarios] = useState([]);
   const [campaign, setCampaign] = useState(null);
   const [simResult, setSimResult] = useState(null);
+  const [notice, setNotice] = useState("");
+  const [fixtureId, setFixtureId] = useState(null);
   const [running, setRunning] = useState(false);
 
   useEffect(() => {
@@ -17,7 +21,7 @@ export default function RedTeamPanel({ events }) {
     setRunning(true);
     try {
       const result = await runRedTeamSim();
-      setSimResult(result);
+      setCampaign(null); setSimResult(result);
     } catch (e) {
       setSimResult({ error: 'AI service unavailable' });
     }
@@ -38,22 +42,35 @@ export default function RedTeamPanel({ events }) {
   return (
     <div style={{ display:'flex', flexDirection:'column', gap:12 }}>
       <div className="cyber-panel" style={{ padding:'14px 18px', display:'flex', alignItems:'center', gap:16 }}>
-        <span style={{ fontFamily:'Orbitron', fontSize:10, color:'#ef4444', letterSpacing:'0.1em' }}>RED TEAM ADVERSARIAL AI</span>
+        <span style={{ fontFamily:'Orbitron', fontSize:10, color:'#ef4444', letterSpacing:'0.1em' }}>RED TEAM · PREVIEWS</span>
         <button className="btn-cyber btn-cyber-red" onClick={handleSimulate} disabled={running}>
-          {running ? 'RUNNING...' : '⚡ SIMULATE ATTACK'}
+          {running ? 'RUNNING...' : 'PREVIEW SCENARIO'}
         </button>
-        <button className="btn-cyber btn-cyber-red" onClick={handleCampaign} disabled={running}>
-          {running ? 'RUNNING...' : '🎯 APT CAMPAIGN'}
+        <button className="btn-cyber btn-cyber-red" onClick={handleCampaign} disabled={running || !admin}>
+          {running ? 'RUNNING...' : 'PREVIEW CAMPAIGN'}
         </button>
         <span style={{ marginLeft:'auto', fontFamily:"'Share Tech Mono'", fontSize:10, color:'#38bdf8' }}>
-          {events.length} live simulations
+          No network traffic
         </span>
       </div>
 
+      {admin && <ScenarioBatch />}
       <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:12 }}>
         <div className="cyber-panel" style={{ padding:'14px 18px' }}>
-          <div style={{ fontFamily:'Orbitron', fontSize:10, color:'#ef4444', marginBottom:10 }}>ACTIVE SIMULATIONS</div>
+          <div style={{ fontFamily:'Orbitron', fontSize:10, color:'#ef4444', marginBottom:10 }}>SYNTHETIC FIXTURE</div>
           <div style={{ maxHeight:350, overflowY:'auto' }}>
+            {admin && <button className="btn-cyber btn-cyber-red" disabled={running} onClick={async()=>{
+              setRunning(true);
+              const id = fixtureId || crypto.randomUUID();
+              setFixtureId(id);
+              try {
+                const result=await addFixture(id);
+                setNotice("Synthetic alert · "+result.runtime_event_id+" · Proposed "+result.chosen_action+" · No enforcement");
+                setFixtureId(null);
+              } catch { setNotice("Fixture unconfirmed. Retry with the same ID."); }
+              finally { setRunning(false); }
+            }}>ADD SYNTHETIC INCIDENT</button>}
+            <p role="status" style={{color:'#c084fc'}}>{notice || campaign?.error || simResult?.error}</p>
             {events.slice(0,20).map((ev, i) => (
               <div key={ev.attack_id||i} style={{
                 padding:'8px 10px', marginBottom:6, borderRadius:3,
@@ -77,7 +94,7 @@ export default function RedTeamPanel({ events }) {
                 </div>
               </div>
             ))}
-            {!events.length && <div style={{ textAlign:'center', padding:20, color:'#38bdf8', fontFamily:"'Share Tech Mono'", fontSize:11 }}>No active simulations</div>}
+            {!events.length && <div style={{ textAlign:'center', padding:20, color:'#38bdf8', fontFamily:"'Share Tech Mono'", fontSize:11 }}>Preview buttons only describe scenarios.</div>}
           </div>
         </div>
 
